@@ -56,14 +56,14 @@ const PointCache = (() => {
   function load(place){
     const key = id(place);
     const recent = list();
-    if(!key || place.noCache || !PointRecent.enabled()) return [];
+    if(!key || place.noCache || !PointRecent.canCache(place)) return [];
     const stored = recent.find(item => item.id===key);
     if(!stored) return [];
     return stored.hours.map(data => unpack(data,stored.at)).filter(Boolean);
   }
   function save(place,rows,at){
     const key = id(place);
-    if(!key || place.noCache || !PointRecent.enabled() || rows.length > 144 ||
+    if(!key || place.noCache || !PointRecent.canCache(place) || rows.length > 144 ||
        !rows.some(r => r.t===Math.floor(at/HOUR)*HOUR && r.origin==='Open-Meteo') ||
        !rows.every(r => r.origin==='Open-Meteo' || !r.origin)) return;
     const hours = rows.filter(r => r.origin==='Open-Meteo').map(pack);

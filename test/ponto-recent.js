@@ -23,13 +23,14 @@ const mock = q => {
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH ||
     (!fs.existsSync(chromium.executablePath()) ? '/usr/bin/chromium' : undefined)});
   try {
-    const p=await browser.newPage({viewport:{width:320,height:720},hasTouch:true,isMobile:true,
+    const context=await browser.newContext({viewport:{width:320,height:720},hasTouch:true,isMobile:true,
       permissions:['geolocation'],geolocation:{latitude:-22.9319,longitude:-43.2122},serviceWorkers:'block'});
-    p.setDefaultTimeout(12000);
+    context.setDefaultTimeout(12000);
+    const p=await context.newPage();
     const errors=[], params=[];
     p.on('pageerror',e=>errors.push(e.message));
     let fail=false;
-    await p.route('**/*',route=>{
+    await context.route('**/*',route=>{
       const u=new URL(route.request().url()),q=u.searchParams;
       if(u.href===url) return route.fulfill({contentType:'text/html;charset=utf-8',body:read('index.html')});
       if(u.hostname==='photon.komoot.io' && q.has('q')){
@@ -87,15 +88,43 @@ const mock = q => {
     await p.reload();
     await p.waitForFunction(()=>document.querySelector('#place').textContent==='IESP-UERJ');
     assert.equal((await recent())[0].uses,1,'restaurar não conta de novo');
+    const peer = await context.newPage();
+    peer.on('pageerror',e=>errors.push(e.message));
+    const loaded = () => peer.waitForFunction(()=>document.querySelector('#at').textContent.includes('consulta às'));
+    const peerCache = () => peer.evaluate(()=>JSON.parse(localStorage.getItem('tnp-weather-v1') || '[]').map(r=>r.id));
+    await peer.goto(url);
+    await loaded();
+    const {lat,lon} = (await recent())[0].p;
+    const savedId = [lat,lon].join(',');
+    assert.ok((await peerCache()).includes(savedId));
     await menu();
     assert.ok(await p.evaluate(()=>document.querySelector('#dialog').scrollWidth <= document.querySelector('#dialog').clientWidth+1));
     await p.click('[data-remove="0"]');
     await waitCount(1);
     assert.equal((await recent())[0].p.label,'Ipanema');
+    await peer.click('#refresh');
+    await loaded();
+    assert.ok(!(await peerCache()).includes(savedId),'recarregar a outra aba não recria a cópia removida');
+    await peer.evaluate(()=>location.hash='-22.95,-43.1');
+    await waitCount(2);
+    await loaded();
+    assert.ok((await peerCache()).includes('-22.95,-43.1'));
     await p.click('#recent-clear');
     await waitCount(0);
+    await peer.click('#refresh');
+    await loaded();
     assert.equal(await p.evaluate(()=>localStorage.getItem('tnp-weather-v1')),null);
     assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('tnp-pins')).length),1);
+    await p.click('#close');
+    await p.click('#heart');
+    await peer.click('#heart');
+    assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('tnp-pins')).length),1,
+      'favorito removido na primeira aba não reaparece na segunda');
+    await p.click('#heart');
+    assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('tnp-pins')).length),2,
+      'a primeira aba preserva o favorito inserido na segunda');
+    await peer.close();
+    await menu();
     await p.click('#recent-toggle');
     await p.click('#close');
     await p.fill('#search','USP');

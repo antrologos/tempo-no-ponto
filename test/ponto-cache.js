@@ -13,7 +13,7 @@ const storage = {
 };
 function create(target) {
   return new Function('HOUR','DAY','localStorage','Date','PointRecent', source+';return PointCache;')(
-    H,D,target,Clock,{enabled:()=>enabled}
+    H,D,target,Clock,{canCache:()=>enabled}
   );
 }
 const cache = create(storage);

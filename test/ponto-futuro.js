@@ -50,7 +50,7 @@ function forecast(q, gaps) {
     p.on('pageerror', e => errors.push(e.message));
     // 17h40 no Rio, já no dia seguinte no celular. A semana cruza a virada do ano.
     await p.clock.setFixedTime(new Date(local(0, 17) + 40 * 60000));
-    let gaps = false, hold, limited = false;
+    let gaps = false, hold, limited = false, unavailable = false, storms = false;
     await p.route('**/*', async route => {
       const url = new URL(route.request().url()), q = url.searchParams;
       if (url.href === site) return route.fulfill({path:html, contentType:'text/html;charset=utf-8'});
@@ -61,7 +61,17 @@ function forecast(q, gaps) {
       if (pauseDay && model === 'best_match') await pauseDay;
       if (hold && model === 'best_match' && end - start >= 6 * D) await hold;
       if (limited && model === wnModel) return route.fulfill({status:429});
-      return route.fulfill({json:forecast(q, gaps)});
+      if (unavailable) return route.fulfill({status:503});
+      const data = forecast(q, gaps);
+      if (storms && model === 'best_match') {
+        const {hourly, hourly_units} = data;
+        Object.assign(hourly_units, {weather_code:'wmo code', wind_gusts_10m:'km/h', visibility:'m'});
+        hourly.weather_code = hourly.time.map(s => s*1000 === local(2,17) ? 45 : 97);
+        hourly.wind_gusts_10m = hourly.time.map(() => 89);
+        hourly.visibility = hourly.time.map(() => 100);
+        hourly.precipitation_probability = hourly.time.map(() => 10);
+      }
+      return route.fulfill({json:data});
     });
     const text = s => p.locator(s).textContent();
     const click = s => p.locator(s).click();
@@ -155,6 +165,18 @@ function forecast(q, gaps) {
       assert.ok(labels.slice(20).every(s => !s.includes('%') && !s.includes('0,0 mm')),
         'A hora encerrada fora do limite UTC não recebe zeros fictícios');
       await click('#close');
+      // A última temperatura é instantânea. A chuva da mesma hora exigiria
+      // outra amostra após o limite. Nunca selecionar uma linha desabilitada.
+      await click('#tabs [data-mode="temp"]');
+      await click('#next');
+      assert.equal(await text('#time'), '20h');
+      assert.deepEqual(await metrics(), ['25,0 °C']);
+      await click('#tabs [data-mode="rain"]');
+      assert.equal(await text('#time'), '19h');
+      assert.deepEqual(await metrics(), [chance,'0,0 mm']);
+      await click('#table');
+      assert.equal(await p.locator('#content .option.active:enabled').count(), 1);
+      await click('#close');
       await click('#day');
       assert.equal(await p.locator('#days button').count(), finalDay + 3, 'Dois dias anteriores e todos os futuros');
       await p.fill('#date', date(finalDay + 1));
@@ -181,6 +203,13 @@ function forecast(q, gaps) {
     assert.match(await text('#content'),/40%/);
     await click('#close');
     await checkSource(false);
+    // O provedor acima envia temperatura, mas omite o vento por completo.
+    await click('#tabs [data-mode="wind"]');
+    assert.match(await text('#caption'), /Sem dados/i);
+    await click('#table');
+    assert.match(await text('#content .option.active'), /Sem dados/i);
+    await click('#close');
+    await click('#tabs [data-mode="rain"]');
     await click('#alt');
     await ready();
     await checkSource(true);
@@ -207,10 +236,17 @@ function forecast(q, gaps) {
       assert.equal(await p.locator(hour(5,17)+'.missing').count(), 0);
       await click(hour(4,14));
       assert.deepEqual(await metrics(), ['—','—']);
+      assert.match(await text('#caption'), /Sem dados/i);
       await click('#table');
       const labels = await p.locator('#content .option').allTextContents();
       assert.ok(labels[13].includes(chance) && labels[15].includes(chance));
       assert.ok(!labels[14].includes('%') && !labels[14].includes('0,0 mm'));
+      assert.match(labels[14], /Sem dados/i);
+      await click('#close');
+      await openDay(3);
+      assert.deepEqual(await metrics(), [chance,'—']);
+      await click('#table');
+      assert.match(await text('#content .option.active'), /Chance de chover.*[Vv]olume indisponível/);
       await click('#close');
     }
 
@@ -254,11 +290,87 @@ function forecast(q, gaps) {
     assert.equal(await p.isVisible('#warning'), false);
     assert.deepEqual(await metrics(), [band,'0,0 mm']);
 
+    // Uma falha total não pode manter uma data futura sem atualização nem
+    // gerar novas chamadas a cada retorno ao primeiro plano.
+    await openDay(8);
+    unavailable = true;
+    await click('#refresh');
+    await p.waitForSelector('#warning #retry');
+    assert.match(await text('#error'), /indisponível/);
+    assert.deepEqual(await metrics(), [band,'0,0 mm']);
+    unavailable = false;
+    const failed = requests.length;
+    const wake = async minutes => {
+      await p.clock.setFixedTime(new Date(current + (40 + minutes) * 60000));
+      await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    };
+    await wake(20);
+    assert.doesNotMatch(await text('#at'), /atualizando/);
+    await wake(32);
+    await ready();
+    assert.equal(requests.length, failed + 1);
+    assert.equal(await p.isVisible('#warning'), false);
+    assert.deepEqual(await metrics(), [band,'0,0 mm']);
+
+    gaps = false;
+    await click('#alt');
+    await ready();
+    await openDay(2);
+    // Uma atualização lenta pode trazer um aviso ausente na consulta anterior.
+    storms = true;
+    pauseDay = new Promise(resolve => { finish = resolve; });
+    await click('#refresh');
+    await click('#conditions');
+    assert.match(await text('#content'), /Buscando as condições/);
+    finish();
+    pauseDay = null;
+    await p.waitForSelector('#content .option.active');
+    const warnings = /trovoada forte.*rajadas de 89 km\/h.*neblina.*visibilidade abaixo de 1 km/i;
+    assert.match(await text('#caption'), warnings);
+    assert.match(await text('#content .option.active'), warnings);
+    await click('#close');
+    await click('#extras [data-mode="gust"]');
+    await click('#table');
+    assert.match(await text('#content .option.active'), /17h a 18h/);
+    await click('#close');
+
+    // Em Paris a última temperatura ocorre à meia-noite do dia seguinte.
+    // Uma mudança de indicador precisa ajustar também a data.
+    storms = false;
+    await click('#tabs [data-mode="rain"]');
+    await p.evaluate(stamp => { location.hash = '48.8566,2.3522@' + stamp; }, today + 16*D-H);
+    await p.waitForFunction(() => document.querySelector('#at').textContent.includes('Europe/Paris'));
+    await ready();
+    for (const last of [15,14]) {
+      if (last === 14) { await click('#alt'); await ready(); }
+      assert.equal(await text('#time'), '23h');
+      await click('#tabs [data-mode="temp"]');
+      await click('#next');
+      await ready();
+      assert.equal(await text('#time'), '00h');
+      assert.ok((await text('#day')).includes(date(last+1).slice(-2)));
+      await click('#extras [data-mode="rain"]');
+      await ready();
+      assert.equal(await text('#time'), '23h');
+      assert.ok((await text('#day')).includes(date(last).slice(-2)));
+      assert.deepEqual(await metrics(), [last === 15 ? '40%' : band,'0,0 mm']);
+    }
+    await click('#now');
+    await p.evaluate(() => { location.hash = '27.7172,85.3240'; });
+    await p.waitForFunction(() => document.querySelector('#at').textContent.includes('Kath'));
+    await ready();
+    await click('#tabs [data-mode="temp"]');
+    await click('#week');
+    await p.waitForSelector('#content .hours');
+    assert.match(await text('#content .hours'), /00h45.*06h45.*12h45.*18h45.*23h45/);
+    assert.equal(await p.locator('#content .heat i').count(),168);
+    await click('#close');
+
     assert.ok(requests.some(q => q.model === wnModel) && requests.some(q => q.model === 'best_match'));
     for (const q of requests)
       assert.ok(q.end < today + (q.model === wnModel ? 15 : 16) * D, 'Consulta além do limite UTC de ' + q.model);
     assert.deepEqual(errors,[]);
-    console.log('OK · D+2 a D+8 em duas fontes, semana, lacunas, soma diária, limite UTC, cancelamento e recuperação após 429.');
+    console.log('OK · D+2 a D+8, semana, lacunas, soma, limite UTC, riscos simultâneos, cancelamento e recuperação após 429 e 503.');
   } finally {
     await browser.close();
   }

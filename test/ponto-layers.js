@@ -57,7 +57,7 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
             const start = Date.parse(q.get('start_hour')+'Z'), last = Date.parse(q.get('end_hour')+'Z');
             const time = Array.from({length:(last-start)/H+1}, (_,i)=>(start+i*H)/1000);
             const fields = {
-              precipitation:['mm',time.map((_,i)=>i === 1 ? 5 : i === 2 ? null : 2.5)],
+              precipitation:['mm',time.map((_,i)=>i === 1 ? 5 : i === 2 ? window.fillRain ?? null : 2.5)],
               temperature_2m:['°C',time.map((_,i)=>i%2 ? 22 : 12)],
               cloud_cover:['%',time.map(()=>60)],
               relative_humidity_2m:['%',time.map(()=>80)],
@@ -66,6 +66,7 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
             return Response.json(q.get('latitude').split(',').map((lat,i)=>{
               const hourly = {time}, hourly_units = {time:'unixtime'};
               for(const k of requested) if(fields[k]) [hourly_units[k],hourly[k]]=fields[k];
+              if(window.badUnit && !i) hourly_units.precipitation = 'in';
               return {location_id:i || undefined,latitude:+lat,longitude:longitude[i],
                 utc_offset_seconds:0,hourly,hourly_units};
             }));
@@ -121,7 +122,7 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
           return Response.json(rows.reverse());
         }
         if(u.hostname === 'api.rainviewer.com'){
-          const generated = now/1000;
+          const generated = now/1000 + (window.freshRadar ? 31*60 : 0);
           const past = Array.from({length:8},(_,i) => ({time:generated-i*600,path:'/v2/radar/fedcba0'+i}));
           past.push(past[0],{time:generated+600,path:'/v2/radar/deadbeef'},
             {time:generated-1,path:'//bad.invalid/image'});
@@ -293,6 +294,9 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
     await set('radar');
     await page.waitForFunction(()=>statusLayer.text.includes('Sem mosaicos'));
     assert(await page.evaluate(()=>!m.getSource('ponto-radar') && !statusLayer.frames.length));
+    await page.evaluate(()=>{ window.freshRadar=true; layers.retry(); });
+    await page.waitForFunction(()=>statusLayer.frames.length===2);
+    assert(await page.evaluate(()=>!!m.getSource('ponto-radar')),'radar sem quadros pode ser atualizado');
 
     await page.evaluate(()=>{ window.offline=true; });
     await set('temp');
@@ -420,6 +424,36 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
     await wait();
     assert.deepEqual(await range(),[11,23]);
     assert.equal((await calls()).length,beforeLate+5);
+    // HTTP 200 com lacunas ou unidade errada. Só a ação explícita renova
+    // a grade, sem duplicar pedidos durante o carregamento.
+    const atGap = {wn:true,t:late+H};
+    await set('rain',atGap);
+    await page.waitForFunction(()=>statusLayer.status==='unavailable');
+    assert.ok(!await active());
+    const beforeRetry = (await calls()).length;
+    await page.evaluate(()=>{ window.fillRain=3; window.badUnit=true; layers.retry(); });
+    await set('cloud',atGap);
+    await color('cloud',60);
+    await set('rain',atGap);
+    assert.ok(!await active());
+    assert.equal((await calls()).length,beforeRetry);
+    await page.evaluate(()=>{ layers.retry({force:true}); layers.retry({force:true}); });
+    await wait();
+    assert.equal((await calls()).length,beforeRetry+1);
+    await checkLate(true);
+    assert.equal(await page.evaluate(()=>statusLayer.status),'partial');
+    assert.equal((await sample(15,15))[3],0);
+    await color('rain',3);
+    await page.evaluate(()=>{ window.badUnit=false; layers.retry({force:true}); });
+    await wait();
+    await color('rain',3,15,15);
+    assert.equal(await page.evaluate(()=>statusLayer.status),'field');
+    await set('temp',{wn:true,t:wnEnd-H});
+    await wait();
+    await set('rain',atGap);
+    await wait();
+    await color('rain',3,15,15);
+    assert.equal((await calls()).length,beforeRetry+2,'outras grades e a nova resposta são reutilizadas');
     await page.evaluate(()=>{ m.jumpTo({zoom:2}); });
     assert.ok(!await active());
     assert.match(await text(),/Aproxime/);

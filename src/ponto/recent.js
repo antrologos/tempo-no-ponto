@@ -42,6 +42,21 @@ const PointRecent = (() => {
     const row = entries()[0];
     return row ? {...row.p, restored:true} : null;
   }
+  // A confirmação vem do histórico persistido, mesmo quando uma aba em
+  // segundo plano ainda não recebeu o evento de remoção da outra aba.
+  function canCache(place) {
+    return entries().some(({p}) => p.lat === place.lat && p.lon === place.lon);
+  }
+  function invalidated(place, event) {
+    if (!place) return false;
+    if (event.key === null || (event.key === OFF && event.newValue === '1')) return true;
+    if (event.key !== KEY) return false;
+    if (!event.newValue) return true;
+    const includes = value => JSON.parse(value || '[]').some(({p}) =>
+      valid(p) && key(p) === key(place));
+    try { return includes(event.oldValue) && !includes(event.newValue); }
+    catch { return true; }
+  }
   function record(place) {
     if (!place || seen.has(place)) return;
     seen.add(place);
@@ -73,7 +88,7 @@ const PointRecent = (() => {
       return true;
     } catch { return false; }
   }
-  return {entries,last,enabled,record,remove,clear,setEnabled};
+  return {entries,last,enabled,record,remove,clear,setEnabled,canCache,invalidated};
 })();
 
 // O índice de municípios e instituições é o mesmo do Caminho. O histórico,

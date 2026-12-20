@@ -15,6 +15,7 @@ const coord = {latitude:-22.9845123, longitude:-43.2044123, accuracy:18};
     const page = await browser.newPage({ viewport:{width:320,height:750}, hasTouch:true, isMobile:true,
       geolocation:coord, permissions:kind === 'granted' ? ['geolocation'] : [], serviceWorkers:'block' });
     page.setDefaultTimeout(8000);
+    page.setDefaultNavigationTimeout(30000);
     page.on('pageerror', e => errors.push(e.message));
     await page.addInitScript(kind => {
       const {geolocation} = navigator;
@@ -110,6 +111,22 @@ const coord = {latitude:-22.9845123, longitude:-43.2044123, accuracy:18};
     await delayed.evaluate(c=>requests[0].ok({coords:c,timestamp:Date.now()}),coord);
     assert.match(await delayed.innerText('#coords'),/-23.5500, -46.6300/);
     assert.equal(await delayed.isHidden('#gps-label'),true);
+    await delayed.close();
+
+    const calendar = await open('delayed');
+    await calendar.waitForFunction(()=>requests.length===1);
+    await calendar.click('#day');
+    await calendar.fill('#date','2024-12-24');
+    await calendar.evaluate(c=>requests[0].ok({coords:c,timestamp:Date.now()}),coord);
+    assert.equal(await calendar.isVisible('#dialog'),true,'GPS atrasado mantém o calendário');
+    assert.equal(await calendar.inputValue('#date'),'2024-12-24');
+    assert.equal(await calendar.getAttribute('#gps','aria-busy'),'false');
+    await calendar.click('#close');
+    await calendar.click('#intro');
+    await calendar.locator('.option').filter({hasText:'Minha localização'}).click();
+    await calendar.locator('.option').filter({hasText:'Usar GPS agora'}).click();
+    await calendar.evaluate(c=>requests[1].ok({coords:c,timestamp:Date.now()}),coord);
+    assert.equal(await calendar.innerText('#place'),'Minha localização');
     assert.deepEqual(errors,[]);
     console.log('OK · GPS concedido, manual, bloqueado, impreciso, atrasado, link, privacidade e preferência local.');
   } finally { await browser.close(); }

@@ -484,7 +484,11 @@ const PointLayers = (() => {
         if(radar){
           const seq = timeline(await get(API,job));
           if(job.signal.aborted) return;
-          if(!seq.length){ publish('RainViewer · Sem mosaicos recentes.'); return; }
+          if(!seq.length){
+            entry.failed = true;
+            publish('RainViewer · Sem mosaicos recentes.');
+            return;
+          }
           const {path, coordinates} = region(map,state);
           const tile = p => get(HOST + p + path + '/2/0_0.png', job, true);
           const [time, latest] = seq.pop();
@@ -517,7 +521,7 @@ const PointLayers = (() => {
       }
     }
 
-    function set(next){
+    function set(next,refresh = false){
       if(closed) return;
       state = next;
       const {mode,t,lat,lon} = state;
@@ -551,6 +555,10 @@ const PointLayers = (() => {
           entry.span.late === span.late && Date.now()-entry.at < 30*MIN && covers(entry.area,view));
       if(isValid(current)){ show(); return; }
       clear();
+      // Uma resposta HTTP 200 pode ter lacunas ou unidades incompatíveis.
+      // Na atualização explícita, não recuperar a mesma grade nem outra
+      // anterior que cubra a vista. Preservar outros períodos e fontes.
+      if(refresh && kind === 'grid') cache.grid = cache.grid.filter(entry => !isValid(entry));
       const cached = kind === 'grid' ? cache.grid.find(isValid) : cache.radar;
       if(isValid(cached)){
         current = cached;
@@ -563,7 +571,8 @@ const PointLayers = (() => {
       else {
         // A escala sobrevive à troca de janela e de modelo. Ao abrir o mapa
         // já em uma data distante, as referências vêm do período consultado.
-        current.ref = cache.references.find(r => hour-r.hour < 6*HOUR && near(r,view)) ||
+        current.ref = cache.references.find(r => hour-r.hour < 6*HOUR && near(r,view) &&
+          (!temperatures.includes(mode) || r.ranges?.[mode])) ||
           {...reference(view),hour};
         publish('Buscando previsão regional…',[],'loading');
         timer = setTimeout(() => load(current,task), 350);
@@ -589,10 +598,12 @@ const PointLayers = (() => {
       map.off('resize',moved);
       clear();
     }
-    function retry(){
-      if(current?.failed && !closed){
+    function retry({force = false} = {}){
+      // Somente o botão Atualizar força uma grade já recebida. Uma consulta
+      // em andamento continua atendendo toques repetidos.
+      if(!closed && (current?.failed || (force && current?.points))){
         clear();
-        set(state);
+        set(state,true);
       }
     }
     return {set,destroy,retry,temperatureRange:(mode='temp') => current?.ref?.ranges?.[mode],spacing:() => spacingKm(current?.area)};

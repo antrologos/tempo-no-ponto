@@ -247,6 +247,8 @@ function drawChart(svg, { times, t, now, rows, clock, field, wn, place }) {
     (hasFuture ? key(color, 'Previsão') : '') +
     (hasScenarios ? key(teal, 'Mediana') + key(band, 'Faixa central') : '') +
     (nowIndex >= 0 ? '<span>┊ Agora</span>' : '') +
-    (data.some((x) => !Number.isFinite(x)) || (hasScenarios && scenarios.some((v, i) => !v && times[i] >= now))
+    (data.some((x) => !Number.isFinite(x)) ||
+      (hasChance && values.some(p => p.t >= now && !(wn ? p.prob : Number.isFinite(p.chance)))) ||
+      (hasScenarios && scenarios.some((v, i) => !v && times[i] >= now))
       ? '<span>– Sem dados</span>' : '');
 }

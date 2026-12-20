@@ -110,12 +110,14 @@ let map,
   frames = [],
   radarTime = null,
   radarTimer = null;
-let pins = [];
-try {
-  pins = JSON.parse(localStorage.getItem('tnp-pins') || '[]')
-    .filter((p) => valid(p) && typeof p.label === 'string')
-    .slice(0, 60);
-} catch {}
+function readPins() {
+  try {
+    return JSON.parse(localStorage.getItem('tnp-pins') || '[]')
+      .filter((p) => valid(p) && typeof p.label === 'string')
+      .slice(0, 60);
+  } catch { return null; }
+}
+let pins = readPins() || [], sessionPins = false;
 function stop() {
   clearInterval(timer);
   timer = null;
@@ -128,6 +130,8 @@ function closeModal() {
   $('dialog').close();
 }
 function modal(title, body) {
+  // Uma resposta atrasada do GPS não pode fechar uma escolha em andamento.
+  keepView();
   stop();
   pauseRadar();
   dialogController?.abort();
@@ -197,6 +201,7 @@ function choose(p) {
     zone = name;
   } catch {}
   clock = PointTime.at(zone);
+  fitForecast();
   forecastMaps.forEach((m) => m.clear());
   for (const saved of PointCache.load(place)) forecastMaps[0].set(saved.t, saved);
   observations.clear();
@@ -251,6 +256,16 @@ function cancelRequest() {
 function freshRow(row) {
   return row?.origin && !row.issue && Date.now() - row.loaded < 30 * 60000;
 }
+function remember(row, loaded) {
+  const prior = rows.get(row.t);
+  // Falhas totais e parciais têm o mesmo intervalo de nova tentativa. A idade
+  // da previsão preservada continua sendo a da última consulta com sucesso.
+  const wasForecast = prior?.origin && row.t >= PointTime.today(prior.loaded) && row.t < now();
+  if (row.issue) {
+    const saved = prior?.origin && !wasForecast ? prior : row;
+    rows.set(row.t, {...saved, issue:row.issue, failedAt:loaded});
+  } else rows.set(row.t, {...row, loaded});
+}
 function cached(start, end) {
   for (let time = start; time < end; time += HOUR) {
     const r = rows.get(time);
@@ -300,15 +315,7 @@ async function request(start, end, force = false, owner) {
       const loaded = Date.now();
       if (result.some(r => r.t === t && r.origin)) PointRecent.record(place);
       if (!wn) PointCache.save(place, result, loaded);
-      for (const row of result) {
-        const prior = rows.get(row.t);
-        // Uma falha parcial não substitui a última previsão disponível nem
-        // renova sua idade. A próxima consulta deve tentar recuperar a lacuna.
-        if (row.issue && prior?.origin)
-          rows.set(row.t, { ...prior, issue: row.issue });
-        else rows.set(row.t, { ...row, loaded });
-      }
-      while (rows.size > 1700) rows.delete(rows.keys().next().value);
+      for (const row of result) remember(row, loaded);
       if (start < now() && end > now() - 30 * DAY) {
         readObservations(result.find((p) => finite(p.elevation))?.elevation);
       }
@@ -316,10 +323,13 @@ async function request(start, end, force = false, owner) {
       if (!signal.aborted) {
         problem =
           e instanceof AppError ? e.message : 'Não foi possível consultar o tempo. Confira a conexão.';
+        const failedAt = Date.now();
+        for (let ts=start; ts<end; ts+=HOUR) remember({t:ts, issue:problem},failedAt);
         if (start < now() && end > now() - 30 * DAY) readObservations();
       }
     } finally {
       if (!signal.aborted) {
+        while (rows.size > 1700) rows.delete(rows.keys().next().value);
         task = null;
         render();
       }
@@ -357,6 +367,21 @@ function maxTime() {
 function lastSlot() {
   return maxTime() - HOUR - (PointWeather.fields[mode][4] || 0);
 }
+// Uma temperatura às 23h UTC pode existir mesmo sem o acumulado 23h–00h.
+// Ao mudar o indicador, a hora válida mais próxima pode até cair na véspera.
+function fitForecast() {
+  const last = lastSlot();
+  if (t <= last) return false;
+  t = last;
+  follow = false;
+  notify('Mostrando a última hora disponível para ' + meta[mode][0].toLowerCase() + '.');
+  return true;
+}
+function showIndicator() {
+  if (!fitForecast()) return render();
+  if (task && (t < task.start || t >= task.end)) cancelRequest();
+  refreshWindow();
+}
 function setMode(m) {
   stop();
   mode = m;
@@ -365,7 +390,7 @@ function setMode(m) {
     radarTime = null;
   }
   layer = showSurface ? m : 'off';
-  render();
+  showIndicator();
 }
 function switchSource() {
   stop();
@@ -378,11 +403,7 @@ function switchSource() {
     notify('Indicador indisponível no WeatherNext. Mostrando chuva.');
   }
   if (layer !== 'radar' && showSurface && gridModes.includes(mode)) layer = mode;
-  if (t > lastSlot()) {
-    t = lastSlot();
-    follow = false;
-    notify('Essa fonte tem um período mais curto. Mostrando a última hora da previsão.');
-  }
+  fitForecast();
   if (t < now()) notify('A troca muda apenas a previsão futura.');
   rows = forecastMaps[Number(wn)];
   problem = '';
@@ -396,28 +417,42 @@ function chance(r) {
 function interval(ts) {
   return clock.hour(ts, true) + ' a ' + clock.hour(ts + HOUR, true);
 }
-const slotTitle = () => (['rain', 'snow', 'gust', 'uv'].includes(mode) ? interval(t) : clock.hour(t, true));
-function riskText(r) {
-  if ([95, 96, 99].includes(r.code)) return 'Possibilidade de trovoadas.';
-  if ([45, 48].includes(r.instantCode)) return 'Possibilidade de neblina.';
-  if (r.snow > 0) return 'Previsão de neve. A precipitação inclui a neve em equivalente de água.';
-  if (r.gust >= 45) return 'Rajadas previstas de ' + fp(r.gust, 'gust') + '.';
-  if (finite(r.vis) && r.vis < 1) return 'Visibilidade prevista abaixo de 1 km.';
-  return '';
+function slotTitle(ts = t) {
+  const instantGust = mode === 'gust' && rows.get(ts)?.origin === 'Arquivo';
+  return PointWeather.fields[mode][4] && !instantGust ? interval(ts) : clock.hour(ts, true);
 }
-$('conditions').onclick = () => {
+function available(r, past) {
+  return !!r?.origin && (finite(r[mode]) || (mode === 'rain' && !past && chance(r) !== '—'));
+}
+function risks(r) {
+  const tags = [];
+  if (r.code === 97) tags.push('Trovoada forte');
+  else if ([96,99].includes(r.code)) tags.push('Trovoada com granizo');
+  else if (r.code === 95) tags.push('Trovoada');
+  if (r.gust >= 45) tags.push('Rajadas de ' + fp(r.gust, 'gust'));
+  if ([45,48].includes(r.instantCode)) tags.push('Neblina');
+  if (finite(r.vis) && r.vis < 1) tags.push('Visibilidade abaixo de 1 km');
+  if (r.snow > 0) tags.push('Neve');
+  return tags;
+}
+$('conditions').onclick = async () => {
+  if (task && task.start <= t && task.end > t) {
+    modal('Condições por hora', '<p>Buscando as condições do dia…</p>');
+    const owner = dialogController;
+    await task.promise;
+    if (owner.signal.aborted) return;
+  }
+  const issue = problem || times.map(ts => rows.get(ts)?.issue).find(Boolean);
   modal(
     'Condições por hora',
+    (issue ? '<p class="week-warning">' + escapeHTML(issue) + ' Alguns horários podem estar desatualizados ou sem dados.</p>' : '') +
     '<p>O modelo pode indicar neblina ou trovoadas. Uma hora sem indicação não garante céu limpo. Visibilidade baixa também pode ocorrer por outras causas.</p><p class="meta">Previsão e estimativa passada. Para alertas no Brasil, consulte o <a href="https://alertas2.inmet.gov.br/" target="_blank" rel="noopener">INMET</a>.</p>' +
       times
         .map((time) => {
           const r = rows.get(time) || {};
-          const tags = [];
-          if ([95, 96, 99].includes(r.code)) tags.push('Trovoada');
-          if ([45, 48].includes(r.instantCode)) tags.push('Neblina');
-          if (finite(r.vis) && r.vis < 1) tags.push('Visibilidade abaixo de 1 km');
-          if (r.gust >= 45) tags.push('Rajadas fortes');
-          const condition = tags.join(' · ') || (finite(r.code) && finite(r.instantCode) ? 'Sem indicação' : 'Sem código de tempo');
+          const tags = risks(r);
+          const condition = tags.join(' · ') || (!r.origin ? 'Sem dados' :
+            finite(r.code) && finite(r.instantCode) ? 'Sem indicação' : 'Sem código de tempo');
           return (
             '<button class="option ' +
             (time === t ? 'active' : '') +
@@ -454,7 +489,16 @@ $('conditions').onclick = () => {
 };
 function description(r, past) {
   if (!r?.origin) return task ? 'Consultando o tempo…' : 'Sem dados para esta hora.';
-  if (!past && riskText(r)) return riskText(r);
+  if (!past) {
+    const tags = risks(r);
+    if (tags.length) {
+      const list = tags.map(tag => tag[0].toLowerCase() + tag.slice(1));
+      const last = list.pop();
+      return 'Pode haver ' + (list.length ? list.join(', ') + ' e ' : '') + last + '.' +
+        (r.snow > 0 && mode === 'rain' ? ' A precipitação inclui a neve em equivalente de água.' : '');
+    }
+  }
+  if (!available(r, past)) return 'Sem dados de ' + meta[mode][0].toLowerCase() + ' para esta hora.';
   if (mode !== 'rain')
     return (past ? 'Estimativa para a área' : 'Previsão para a área') + ' · ' + meta[mode][0].toLowerCase();
   if (past) return 'Chuva estimada para esta área';
@@ -498,11 +542,13 @@ function render() {
       (age > 0 ? ' · há ' + age + ' min' : ' · agora') +
       (task ? ' · Atualizando…' : age >= 30 ? ' · Pode estar desatualizada.' : '');
   }
+  const missing = !available(r,past);
   $('warning').hidden =
-    !problem && !r.issue && (!r.loaded || Date.now() - r.loaded < 30 * 60000) && (r.origin || !!task);
+    !problem && !r.issue && (!r.loaded || Date.now() - r.loaded < 30 * 60000) && (!missing || !!task);
   $('retry').hidden = !!task;
   $('error').textContent =
-    problem || (r.issue ? r.issue + (r.origin ? ' Mostrando a consulta anterior.' : '') : '') || (!r.origin ? 'Sem cobertura nesta hora.' : 'Os dados têm mais de 30 minutos.');
+    problem || (r.issue ? r.issue + (r.origin ? ' Mostrando a consulta anterior.' : '') : '') ||
+    (missing ? 'Sem cobertura para este indicador nesta hora.' : 'Os dados têm mais de 30 minutos.');
   $('day').innerHTML =
     (date === today
       ? 'Hoje · ' + date.slice(8)
@@ -877,7 +923,17 @@ function keepView() {
 }
 for (const type of ['pointerdown', 'wheel', 'keydown'])
   $('base').addEventListener(type, keepView, {passive:true});
+window.addEventListener('storage', (event) => {
+  if (PointRecent.invalidated(place, event)) place.noCache = true;
+  if (event.key === 'tnp-pins' || event.key === null) {
+    pins = readPins() || [];
+    sessionPins = false;
+    render();
+  }
+});
 $('heart').onclick = () => {
+  // Outra aba pode ter gravado favoritos antes da entrega de "storage".
+  if (!sessionPins) pins = readPins() || pins;
   const index = pins.findIndex((p) => key(p) === key(place)),
     list = pins.slice();
   if (index >= 0) list.splice(index, 1);
@@ -885,8 +941,10 @@ $('heart').onclick = () => {
   try {
     pins = list.slice(0, 60);
     localStorage.setItem('tnp-pins', JSON.stringify(pins));
+    sessionPins = false;
     notify(index >= 0 ? 'Ponto removido' : 'Ponto salvo neste aparelho.');
   } catch {
+    sessionPins = true;
     notify('Favoritos disponíveis só nesta sessão.');
   }
   render();
@@ -935,12 +993,14 @@ function recentMenu() {
 }
 function favorites() {
   cancelSearch();
+  // Um favorito inserido em outra aba pode mudar a ordem enquanto o menu está aberto.
+  const list = pins.slice();
   options(
     'Pontos salvos',
-    pins.map((p, i) => [i, p.label, coord(p)]),
+    list.map((p, i) => [i, p.label, coord(p)]),
     -1,
-    (i) => choose({ ...pins[i], zoom: 11 }),
-    pins.length
+    (i) => choose({ ...list[i], zoom: 11 }),
+    list.length
       ? ''
       : '<p>Use o marcador ao lado do nome para salvar um ponto. Tocar no mapa não salva lugares.</p>'
   );
@@ -1010,8 +1070,8 @@ function setLayer(next) {
   if (next !== 'radar') showSurface = next !== 'off';
   if (gridModes.includes(next)) mode = next;
   if (next === 'radar') recenter();
-  if (gridModes.includes(next)) layers?.retry();
-  render();
+  if (gridModes.includes(next) || next === 'radar') layers?.retry();
+  showIndicator();
 }
 $('key').onclick = () => {
   if (!layers) {
@@ -1183,7 +1243,7 @@ $('now').onclick = () => {
 };
 $('retry').onclick = $('refresh').onclick = () => {
   stop();
-  layers?.retry();
+  layers?.retry({force:true});
   refreshWindow(true);
 };
 const plot = $('plot');
@@ -1321,11 +1381,11 @@ $('table').onclick = async () => {
             (time === selected ? 'active' : '') +
             '"' + (time > lastSlot() ? ' disabled' : '') + '><span>' +
             (clock.date(time) !== clock.date(selected) ? clock.label(time) + ' · ' : '') +
-            (rain ? interval(time) : clock.hour(time, true)) +
+            slotTitle(time) +
             '<small>' +
-            (time > lastSlot() ? 'Fora do período da previsão' : !r?.origin ? 'Sem dados' :
+            (time > lastSlot() ? 'Fora do período da previsão' : !available(r,past) ? 'Sem dados' :
               past ? 'Estimativa passada' : rain ? chance(r) === '—' ? 'Chance indisponível' :
-              'Chance de chover ' + chance(r) : 'Previsão') +
+              'Chance de chover ' + chance(r) + (finite(r.rain) ? '' : ' · Volume indisponível') : 'Previsão') +
             '</small></span><span>' +
             fp(r?.[mode], mode) +
             '</span></button>'
@@ -1394,11 +1454,16 @@ async function openWeek(force = false) {
   }
   const low = min(...values),
     high = max(...values);
+  const regular = days.every(day => day.length === 24);
+  const axis = regular
+    ? '<div class="hours">Dia<span class="strip">' +
+      [0,6,12,18,23].map(i => '<span>' + clock.hour(days[0][i]) + '</span>').join('') + '</span></div>'
+    : '<p class="meta">O relógio local muda nesta semana. Cada faixa segue as horas do próprio dia.</p>';
   $('content').innerHTML = warning +
     '<p>Escolha um dia e uma hora. As cores mais escuras indicam valores maiores de ' +
     meta[mode][0].toLowerCase() +
     '.</p>' +
-    '<div class="hours">Dia<span class="strip"><span>00h</span><span>06h</span><span>12h</span><span>18h</span><span>23h</span></span></div>' +
+    axis +
     days
       .map((day) =>
         !day.length
@@ -1419,7 +1484,7 @@ async function openWeek(force = false) {
                   '<i data-time="' +
                   ts +
                   '" title="' +
-                  clock.hour(ts, true) +
+                  slotTitle(ts) +
                   ' · ' +
                   fp(v, mode) +
                   '" style="background:' +
@@ -1536,8 +1601,10 @@ function tick() {
   for (const [ts, row] of forecastMaps[1]) {
     if (ts < time && row.origin === 'WeatherNext 3') forecastMaps[1].delete(ts);
   }
-  const expired = !rows.has(t) || Date.now() - rows.get(t).loaded >= 30 * 60000;
-  if (!task && (changed || (!problem && expired)))
+  const row = rows.get(t);
+  const lastAttempt = row?.failedAt ?? row?.loaded;
+  const expired = !finite(lastAttempt) || Date.now() - lastAttempt >= 30 * 60000;
+  if (!task && (changed || expired))
     refreshWindow(true);
   else render();
 }
