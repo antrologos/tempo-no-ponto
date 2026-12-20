@@ -35,12 +35,17 @@ const keys = ['A', 'B', 'C'].map(letter => 'AIza' + letter.repeat(35));
       await point.waitForSelector('#point-key-status');
     };
     const confirm = async (button, yes) => {
-      let message;
-      point.once('dialog', dialog => {
-        message = dialog.message();
-        return yes ? dialog.accept() : dialog.dismiss();
+      // O clique pode terminar antes de o diálogo ser aceito e da
+      // propagação de localStorage para o processo da outra aba.
+      const handle = point.waitForEvent('dialog').then(async dialog => {
+        const message = dialog.message();
+        if (yes) await dialog.accept();
+        else await dialog.dismiss();
+        return message;
       });
-      await point.click(button);
+      const [message] = await Promise.all([handle, point.click(button)]);
+      const local = await keyAt(point);
+      await trip.waitForFunction(k => localStorage.getItem('tnc-gkey') === k, local, {timeout:3000});
       assert.match(message, /dois aplicativos/);
       assert.ok(keys.every(k => !message.includes(k)));
     };
