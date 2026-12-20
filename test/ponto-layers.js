@@ -16,7 +16,8 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
     const root = __dirname + '/../', lib = root + 'node_modules/maplibre-gl/dist/maplibre-gl';
     await page.addStyleTag({path:lib + '.css'});
     await page.addScriptTag({path:lib + '.js'});
-    await page.addScriptTag({path:root + 'src/ponto/layers.js'});
+    for(const file of ['time','weather','layers'])
+      await page.addScriptTag({path:root + 'src/ponto/' + file + '.js'});
     await page.evaluate(async ({now,H})=>{
       const map = window.m = new maplibregl.Map({container:'map', center:[-43,-23], zoom:9,
         canvasContextAttributes:{preserveDrawingBuffer:true},
@@ -51,22 +52,50 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
             fail(Error('cancelado'));
           }));
           const longitude = q.get('longitude').split(',').map(Number);
-          const rows = q.get('latitude').split(',').map((lat,i) => ({
-            location_id:i || undefined, latitude:+lat, longitude:longitude[i], utc_offset_seconds:0,
-            hourly_units:{time:'unixtime', precipitation:'mm', temperature_2m:'°C',
-              wind_speed_10m:'km/h',wind_direction_10m:'°'},
-            hourly:{time:[-1,0,1,2,3].map(k=>(now+k*H)/1000), precipitation:[3,1,2.5,0,null],
-              temperature_2m:[7,15+i%5*5,34,15,20], wind_speed_10m:[0,12,15,33,5], wind_direction_10m:[0,90,180,270,0]}
-          }));
-          if (rows.length === 30 || rows.length === 20 || rows.length === 14) {
+          const requested = q.get('hourly').split(',');
+          const rows = q.get('latitude').split(',').map((lat,i) => {
+            // A posição 1 é o instante escolhido, a 2 é o fim da sua hora.
+            const fields = {
+              precipitation:['mm',[3,1,2.5,0,null]],
+              temperature_2m:['°C',[7,15+i%5*5,34,15,20]],
+              wind_speed_10m:['km/h',[0,12,15,33,5]],
+              wind_direction_10m:['°',[90,i%2 ? 1 : 359,180,270,361]],
+              cloud_cover:['%',[0,70,101,20,0]],
+              relative_humidity_2m:['%',[10,40,-1,60,78]],
+              apparent_temperature:['°C',[15,22,26,33,16]],
+              dew_point_2m:['°C',[-5,-2,4,10,7]],
+              pressure_msl:['hPa',[1002,1013,799,1014,1000]],
+              wind_gusts_10m:['km/h',[5,null,45,9,601]],
+              uv_index:['',[3,null,8,0,51]],
+              visibility:['m',[2000,500,-1,7000,13000]],
+              snowfall:['cm',[0,null,1.5,0,-1]]
+            };
+            const hourly = {time:[-1,0,1,2,3].map(k=>(now+k*H)/1000)};
+            const hourly_units = {time:'unixtime'};
+            // Uma consulta não pode fornecer por engano variáveis de outro grupo.
+            for (const name of requested) {
+              if (fields[name]) [hourly_units[name], hourly[name]] = fields[name];
+            }
+            return {location_id:i || undefined, latitude:+lat, longitude:longitude[i],
+              utc_offset_seconds:0, hourly_units, hourly};
+          });
+          if (requested.includes('temperature_2m') && [30,20,14].includes(rows.length)) {
             for(const p of rows.slice(-5)) {
               const base = window.referenceBase ?? 25;
               p.hourly.time = Array.from({length:97}, (_,i)=>(now+(i-24)*H)/1000);
               p.hourly.temperature_2m = p.hourly.time.map((_,i)=> base + (i%2 ? 8 : -8));
+              if (requested.includes('apparent_temperature'))
+                p.hourly.apparent_temperature = p.hourly.temperature_2m.map(t=>t+3);
+              if (requested.includes('dew_point_2m'))
+                p.hourly.dew_point_2m = p.hourly.temperature_2m.map(t=>t-27);
             }
           }
-          rows[0].hourly_units.precipitation = 'in';
-          rows[1].hourly.precipitation[2] = null;
+          if (requested.includes('precipitation')) {
+            rows[0].hourly_units.precipitation = 'in';
+            rows[1].hourly.precipitation[2] = null;
+          }
+          if (requested.includes('visibility')) rows[0].hourly_units.visibility = 'km';
+          if (requested.includes('cloud_cover')) rows[0].hourly_units.cloud_cover = 'fraction';
           rows.push(rows[2]);
           return Response.json(rows.reverse());
         }
@@ -94,6 +123,19 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
       const ctx=m.getSource(id).getCanvas().getContext('2d');
       return [...ctx.getImageData(x,y,1,1).data];
     },[surface,x,y]);
+    // Conferir valores em unidades de exibição contra a própria régua da
+    // camada. O canvas premultiplica alfa e pode arredondar os canais.
+    async function color(mode,value,x=151,y=145) {
+      const palette = await page.evaluate(m=>PointLayers.scale(m,layers.temperatureRange(m)).palette,mode);
+      const n = palette.findIndex(([v],i)=>i && v>=value);
+      const hi = n<0 ? palette.length-1 : n;
+      const a=palette[hi-1], b=palette[hi];
+      const f = Math.max(0,Math.min(1,(value-a[0])/(b[0]-a[0])));
+      const pixel=await sample(x,y);
+      assert.ok(pixel[3]>0,mode+' sem cor');
+      for(let i=1;i<=3;i++)
+        assert.ok(Math.abs(pixel[i-1]-(a[i]+(b[i]-a[i])*f))<=2,mode+' '+value+' · '+pixel);
+    }
     await set('off');
     await set('rain',{t:now+73*H});
     assert.match(await text(),/72 h/);
@@ -146,6 +188,39 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
     await set('wind');
     assert.match(await text(),/km\/h/);
     assert.notDeepEqual(await sample(15,120),left);
+    // A direção é circular. Os vizinhos alternam os dois lados do norte.
+    await set('dir');
+    const north=await sample(32,32);
+    assert.ok(north[3]>0 && [0x42,0x64,0xcf].every((v,i)=>Math.abs(v-north[i])<=2),
+      '359° e 1° devem resultar em norte, não sul · '+north);
+    await set('dir',{t:now+3*H});
+    assert.ok(!await active(),'361° não pode ser exibido como 1°');
+    await set('cloud');
+    await color('cloud',70);
+    assert.equal((await sample(16,16))[3],0,'fração não é porcentagem');
+    await set('cloud',{t:now+H});
+    assert.ok(!await active(),'101% de nuvens é inválido');
+    await set('humid');
+    await color('humid',40);
+    await set('humid',{t:now+H});
+    assert.ok(!await active(),'umidade negativa é inválida');
+    await set('pressure');
+    await color('pressure',1013);
+    await set('pressure',{t:now+H});
+    assert.ok(!await active(),'pressão de 799 hPa fora da faixa configurada');
+    await set('gust');
+    await color('gust',45);
+    assert.match(await text(),/23:00–00:00.*km\/h/);
+    await set('gust',{t:now+2*H});
+    assert.ok(!await active(),'rajada acima do limite é inválida');
+    await set('feel');
+    assert.deepEqual(await page.evaluate(()=>layers.temperatureRange('feel')),[19,37]);
+    await color('feel',22);
+    await set('dew');
+    assert.deepEqual(await page.evaluate(()=>layers.temperatureRange('dew')),[-11,7]);
+    await color('dew',-2);
+    assert.equal((await calls()).length,1,'nuvens, umidade e direção compartilham a consulta inicial');
+    await set('wind');
     await page.evaluate(()=>{ m.jumpTo({bearing:32}); });
     assert.ok(await active());
     await page.evaluate(()=>{ window.referenceBase = 10; m.jumpTo({center:[-45,-21],zoom:10}); });
@@ -203,6 +278,29 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
     assert.ok(!await active());
     await page.evaluate(()=>{ window.offline=false; layers.retry(); });
     await wait();
+    const beforeExtra = (await calls()).length;
+    await set('uv');
+    await wait();
+    const extras = new URL((await calls()).at(-1)).searchParams.get('hourly').split(',');
+    for(const field of ['uv_index','visibility','snowfall']) assert.ok(extras.includes(field),field);
+    assert.equal((await calls()).length,beforeExtra+1,'segundo grupo só sob demanda');
+    await color('uv',8);
+    await set('uv',{t:now+H});
+    await color('uv',0);
+    await set('uv',{t:now+2*H});
+    assert.ok(!await active(),'índice UV 51 acima do máximo aceito');
+    await set('vis');
+    await color('vis',.5);
+    assert.equal((await sample(16,16))[3],0,'origem da visibilidade deve ser em metros');
+    await set('vis',{t:now+H});
+    assert.ok(!await active(),'visibilidade negativa é inválida');
+    await set('snow');
+    await color('snow',1.5);
+    await set('snow',{t:now+2*H});
+    assert.ok(!await active(),'neve negativa é inválida');
+    await set('temp');
+    await wait();
+    assert.equal((await calls()).length,beforeExtra+1,'UV, neve e visibilidade reutilizam o segundo grupo sem invalidar a grade inicial');
     await page.evaluate(()=>{ m.jumpTo({center:[179.99,2],zoom:11}); });
     await wait();
     const longs = new URL((await calls()).at(-1)).searchParams.get('longitude').split(',').map(Number);
@@ -218,13 +316,21 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
     const resolution = await spacing();
     assert.ok(resolution.every(n=>n>=5 && n<6),resolution.join(','));
     assert.match(await text(),/WeatherNext 3/);
+    const fineCount = (await calls()).length;
+    await set('humid',{wn:true});
+    await wait();
+    await color('humid',40);
+    assert.equal((await calls()).length,fineCount,'umidade usa a grade de 0,05° do WeatherNext');
     await set('wind',{wn:true});
     await wait();
     assert.ok((await spacing()).every(n=>n>10 && n<12));
     const count = (await calls()).length;
+    await set('cloud',{wn:true});
+    await wait();
+    await color('cloud',70);
     await set('rain',{wn:true});
     await wait();
-    assert.equal((await calls()).length,count);
+    assert.equal((await calls()).length,count,'nuvens, vento e chuva compartilham a grade de 0,10° do WeatherNext');
     await set('temp',{wn:true,t:now-H});
     await wait();
     assert.doesNotMatch(await text(),/WeatherNext/);

@@ -54,7 +54,17 @@ Object.assign(meta, {
   pressure: ['Pressão ao nível do mar', 'hPa', 0],
   snow: ['Neve', 'cm', 1]
 });
-const modes = () => Object.keys(meta).filter((m) => !wn || !['gust', 'feel', 'uv', 'vis'].includes(m));
+const gridModes = Object.keys(meta);
+const modes = () => gridModes.filter((m) => !wn || PointLayers.weatherNext.includes(m));
+const layerHints = {
+  rain: 'Quantidade em uma hora, em mm', temp: 'Temperatura do ar, em °C',
+  wind: 'Velocidade a 10 m de altura, em km/h', gust: 'Pico de vento na hora, em km/h',
+  feel: 'Como a temperatura é sentida, em °C', humid: 'Umidade relativa do ar, em %',
+  cloud: 'Porcentagem do céu coberto por nuvens', uv: 'Radiação ultravioleta · 3 moderada, 6 alta, 8 muito alta, 11 extrema',
+  vis: 'Distância que se consegue enxergar, em km', dew: 'Temperatura em que o vapor condensa, em °C',
+  dir: 'De onde sopra · Norte, Leste, Sul ou Oeste', pressure: 'Pressão do ar ajustada ao nível do mar, em hPa',
+  snow: 'Neve que cai em uma hora, em cm'
+};
 const escapeHTML = (v) =>
   String(v).replace(
     /[&<>"']/g,
@@ -68,7 +78,7 @@ const fp = (v, k) =>
   !finite(v) ? '—' : num(v, meta[k][2]) + (['%', '°'].includes(meta[k][1]) ? '' : ' ') + meta[k][1];
 const neutral = 'Ponto no mapa',
   now = () => PointTime.today(Date.now()),
-  gridModes = ['rain', 'temp', 'wind'];
+  quickModes = ['rain', 'temp', 'wind'];
 const toTop = () => {
   window.scrollTo(0, 0);
   $('sheet').scrollTo(0, 0);
@@ -292,7 +302,7 @@ async function request(start, end, force = false) {
 }
 function jump(target, auto = false) {
   if (!auto) stop();
-  if (layer === 'radar') setLayer('off');
+  if (layer === 'radar') setLayer(showSurface ? mode : 'off');
   if (target < Date.UTC(1940, 0, 1) || target >= maxTime()) {
     stop();
     if (target >= maxTime()) climate(clock.date(target).slice(0, 7));
@@ -321,7 +331,11 @@ function maxTime() {
 function setMode(m) {
   stop();
   mode = m;
-  if (layer !== 'radar') layer = showSurface && gridModes.includes(m) ? m : 'off';
+  if (layer === 'radar') {
+    pauseRadar();
+    radarTime = null;
+  }
+  layer = showSurface ? m : 'off';
   render();
 }
 function switchSource() {
@@ -570,7 +584,7 @@ function render() {
   for (const b of $('tabs').children)
     b.setAttribute(
       'aria-pressed',
-      b.dataset.mode === 'more' ? !gridModes.includes(mode) : mode === b.dataset.mode
+      b.dataset.mode === 'more' ? !quickModes.includes(mode) : mode === b.dataset.mode
     );
   $('conditions').hidden = wn;
   $('other').textContent = (past ? 'Estimativas' : 'Outros indicadores') + ' às ' + clock.hour(t);
@@ -921,16 +935,18 @@ function pauseRadar() {
 }
 function layerKey() {
   const name = layer === 'off' ? 'Camadas' : layer === 'radar' ? 'Radar' : meta[layer][0];
-  const scale = PointLayers.scale(layer, fixedRange || layers?.temperatureRange());
-  const temp = layer === 'temp';
-  const type = fixedRange ? 'Fixa' : 'Regional';
+  const short = { pressure: 'Pressão', dir: 'Direção', dew: 'Orvalho' }[layer] || name;
+  const locked = layer === 'temp' && fixedRange;
+  const scale = PointLayers.scale(layer, locked || layers?.temperatureRange(layer));
+  const temp = meta[layer]?.[1] === '°C';
+  const type = locked ? 'Fixa' : 'Regional';
   const subtitle = temp ? type + ' · °C' : meta[layer]?.[1];
-  const title = subtitle ? '<span>' + name + '<small>' + subtitle + '</small></span>' : name;
+  const title = subtitle ? '<span>' + short + '<small>' + subtitle + '</small></span>' : short;
   $('key').innerHTML = icon('layers') + title +
     (scale ? '<span class="ramp"><i style="background:' + scale.gradient + '"></i>' +
       '<span class="scale" style="--tick:' + scale.position + '%">' + scale.labels.map(v => '<span>' + v + '</span>').join('') + '</span></span>' : '');
   $('key').setAttribute('aria-label', 'Camadas do mapa' + (layer === 'off' ? '' : ', ' + name) +
-    (scale ? ', escala ' + (temp ? type + ' em graus Celsius ' : '') + 'de ' + scale.labels[0] + ' até ' + scale.labels.at(-1) + (temp ? '' : ' ' + subtitle) : ''));
+    (layer === 'dir' ? ', de onde sopra, norte, leste, sul, oeste' : scale ? ', escala ' + (temp ? type + ' em graus Celsius ' : '') + 'de ' + scale.labels[0] + ' até ' + scale.labels.at(-1) + (temp ? '' : ' ' + subtitle) : ''));
 }
 function updateLayer() {
   if (layer === 'off') $('layerbox').hidden = true;
@@ -981,8 +997,7 @@ $('key').onclick = () => {
       'Últimas imagens disponíveis onde houver cobertura. O horário do radar é independente da previsão.'
     ]
   ];
-  for (const k of gridModes)
-    choices.push([k, meta[k][0], k === 'rain' ? 'Quantidade em uma hora, em mm' : meta[k][1]]);
+  for (const k of modes()) choices.push([k, meta[k][0], layerHints[k]]);
   const range = fixedRange || layers.temperatureRange();
   const gap = layers.spacing();
   const info = gap ? '<p class="meta">Neste mapa, as consultas estão separadas por cerca de ' +
@@ -997,8 +1012,8 @@ $('key').onclick = () => {
     choices,
     layer,
     setLayer,
-    (layer === 'temp' ? '<p>A escala considera vários dias em uma região de cerca de 100 km. Ampliar o mapa ou mudar a hora mantém as cores comparáveis. Nos extremos, confira o valor no marcador.</p>' : '') +
-    (wn && t >= now() ? '<p>WeatherNext 3 experimental · Média via Open-Meteo. A grade original tem cerca de 5 km para temperatura e 10 km para chuva e vento. O passado usa a estimativa principal.</p>' : '') +
+    (meta[layer]?.[1] === '°C' ? '<p>A escala considera vários dias em uma região de cerca de 100 km. Ampliar o mapa ou mudar a hora mantém as cores comparáveis. Nos extremos, confira o valor no marcador.</p>' : '') +
+    (wn && t >= now() ? '<p>WeatherNext 3 experimental · Média via Open-Meteo. A grade original tem cerca de 5 km para temperatura, sensação, ponto de orvalho e umidade, e 10 km para os demais indicadores. O passado usa a estimativa principal.</p>' : '') +
     '<p>As cores estimam o tempo entre pontos próximos. Use ▶ para animar de 24 horas atrás até 72 horas à frente.</p>' + info
   );
 };
@@ -1016,7 +1031,7 @@ $('movie').onclick = () => {
     updateLayer();
   }, 850);
 };
-$('endradar').onclick = () => setLayer('off');
+$('endradar').onclick = () => setLayer(showSurface ? mode : 'off');
 $('frame').oninput = () => {
   pauseRadar();
   radarTime = frames[+$('frame').value];
@@ -1080,7 +1095,7 @@ function startMap() {
   }
 }
 
-$('tabs').innerHTML = [...gridModes, 'more']
+$('tabs').innerHTML = [...quickModes, 'more']
   .map(
     (k) =>
       '<button data-mode="' +
@@ -1114,7 +1129,7 @@ $('play').onclick = () => {
     stop();
     return;
   }
-  if (layer === 'radar') setLayer('off');
+  if (layer === 'radar') setLayer(showSurface ? mode : 'off');
   const end = t + DAY;
   timer = setInterval(() => {
     const next = t + HOUR;

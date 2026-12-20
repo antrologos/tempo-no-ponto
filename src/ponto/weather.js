@@ -8,7 +8,7 @@ const PointWeather = (() => {
   const wnFields = ['precipitation','temperature_2m','wind_speed_10m']
     .flatMap(name => [name, name+'_p10', name+'_p50', name+'_p90'])
     .concat('precipitation_p25','precipitation_p75','dew_point_2m','cloud_cover',
-      'relative_humidity_2m','wind_direction_10m','snowfall','pressure_msl');
+      'relative_humidity_2m','wind_direction_10m','snowfall','pressure_msl','apparent_temperature');
 
   // https://open-meteo.com/en/docs — precipitation_probability é a chance
   // de MAIS DE 0,1 mm em uma hora. Precipitação inclui o equivalente da neve.
@@ -135,6 +135,7 @@ const PointWeather = (() => {
         snow:data.snow,prob:data.ranges[0]}); // Limiar de 0,2 mm, sem inventar uma chance pontual.
     }
     row.pressure = value('pressure',row.t);
+    row.feel = value('feel',row.t);
   }
 
   async function load({lat,lon,start,end,source='main',signal}){
@@ -194,5 +195,5 @@ const PointWeather = (() => {
     return rows;
   }
 
-  return {load};
+  return {load,fields};
 })();

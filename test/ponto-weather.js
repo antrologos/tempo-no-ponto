@@ -27,13 +27,13 @@ function sample(q){
   put('wind_speed_10m','km/h',i=>i);
   put('relative_humidity_2m','%',()=>82);
   put('wind_direction_10m','°',()=>310);
+  put('apparent_temperature','°C',()=>19);
   put('pressure_msl','hPa',()=>1013);
   if(q.get('models')==='best_match'){
     put('precipitation_probability','%',i=>10*i);
     put('wind_gusts_10m','km/h',i=>i+30);
     put('uv_index','',i=>i);
     put('weather_code','wmo code',i=>[1,61,63][i]);
-    put('apparent_temperature','°C',()=>19);
     put('visibility','m',i=>2500+i*1000);
   } else if(q.get('models')==='gfs_seamless'){
     for(let m=1;m<=30;m++){
@@ -142,7 +142,7 @@ function chart(list,field='temp',wn=false){
   assert.equal(at.temp,20);
   assert.equal(at.pressure,1013);
   assert.equal(at.chance,null);
-  assert.equal(at.feel,null);
+  assert.equal(at.feel,19);
   assert.equal(at.gust,null);
   const diverge = setup(({hourly})=>{ hourly.temperature_2m[0]=27; });
   const wnRows = await diverge.load({source:'wn'});
