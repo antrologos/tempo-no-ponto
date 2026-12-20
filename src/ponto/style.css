@@ -511,6 +511,45 @@ button.active {
 #switcher .ic {
   width: 16px;
 }
+#rain-info {
+  margin: -4px 0 18px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--light);
+  font-size: 14px;
+}
+#rain-info summary {
+  padding: 13px 0;
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--blue);
+}
+#rain-info-body {
+  padding-bottom: 12px;
+}
+#rain-info-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  table-layout: fixed;
+  margin-bottom: 8px;
+}
+#rain-info-body :is(th, td) {
+  text-align: right;
+  overflow-wrap: anywhere;
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+}
+#rain-info-body th:first-child {
+  text-align: left;
+  width: 41%;
+}
+#rain-info-body p span {
+  white-space: nowrap;
+}
+#rain-info-body p + p {
+  margin-top: 7px;
+}
 #extras {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1384,6 +1423,7 @@ header #intro {
   font-variant-numeric: tabular-nums;
 }
 .rain-day .peak { color: var(--deep); }
+.rain-day .intense { color: #684098; font-weight: 700; }
 .rain-day[aria-current="date"] .rain-head > :first-child {
   text-decoration: underline var(--yellow) 3px;
   text-underline-offset: 2px;

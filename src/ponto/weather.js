@@ -124,6 +124,9 @@ const PointWeather = (() => {
       if(!values.every(Number.isFinite)) continue;
       values.sort((a,b) => a-b);
       scenarios(row,key,values[3],values[15],values[27]);
+      // Frequência bruta, somente com os 31 membros no mesmo intervalo.
+      // Zero ocorrências no conjunto não significa probabilidade zero.
+      if(key==='rain') row.heavyCount = values.filter(v => v >= 6).length;
     }
   }
 
@@ -136,7 +139,7 @@ const PointWeather = (() => {
         scenarios(row,key,p10,p50,p90);
       }
       Object.assign(row,{humid:data.humidity,dir:data.direction,cloud:data.clouds,dew:data.dew,
-        snow:data.snow,prob:data.ranges[0]}); // Limiar de 0,2 mm, sem inventar uma chance pontual.
+        snow:data.snow,prob:data.ranges[0],heavyRange:data.ranges[2]});
     }
     row.pressure = value('pressure',row.t);
     row.feel = value('feel',row.t);
@@ -219,5 +222,5 @@ const PointWeather = (() => {
     return rows;
   }
 
-  return {load,fields,limit:horizon};
+  return {load,fields,limit:horizon,memberCount:members.length};
 })();

@@ -79,7 +79,11 @@ const PointWeek = (() => {
       help.push('A previsão indica, no máximo, traços de chuva em cada hora.');
     else if (!wn && future.some(x => x.rain === 0 && x.chance?.[0] >= 50))
       help.push('Em algumas horas, mesmo com 0,0 mm, a chance de chover chega a 50% ou mais.');
-    if (partial) help.push('Listras indicam horas sem dados. Só mostramos o total com todas as horas do período.');
+    if (partial) {
+      if (chances < future.length) help.push('Falta a chance em ' + (future.length - chances) + ' h da previsão.');
+      if (volumes < slots.length) help.push('Falta o volume em ' + (slots.length - volumes) + ' h do período.');
+      help.push('Listras indicam horas sem dados na aba selecionada. Só mostramos o total com todas as horas do período.');
+    }
     if (!regular) help.push('O relógio local muda nesta semana. Cada faixa segue as horas do próprio dia.');
     if (slots.some(x => x.past)) help.push('Cinza indica o passado estimado. A chance considera apenas as horas futuras.');
     if (future.length) {
@@ -98,6 +102,12 @@ const PointWeek = (() => {
       const span = shifted ? periods[i].span : '';
       const total = d.total !== null ? mm(d.total) : d.volumes ? 'Incompleto' : '—';
       const peak = d.peak ? percent(d.peak) : d.chances ? 'Incompleto' : '—';
+      // Mostrar o maior volume forte conhecido mesmo na aba de chance.
+      // Uma lacuna no restante do dia impede afirmar que esse é o pico do dia.
+      const intense = d.slots.filter(x => !x.past && x.rain >= 6)
+        .sort((a,b) => b.rain - a.rain)[0];
+      const emphasis = intense ? (wn ? 'Média de ' : 'Previsão de ') + mm(intense.rain) +
+        ' de ' + clock.hour(intense.ts,true) + ' a ' + clock.hour(intense.ts + HOUR,true) : '';
       const selectedDay = clock.date(selected) === clock.date(first);
       const strip = d.slots.map(x => {
         const v = isChance ? x.chance?.[1] : x.rain;
@@ -110,10 +120,12 @@ const PointWeek = (() => {
           '" style="background-color:'+fill+'"></i>';
       }).join('');
       return '<button class="heat rain-day" data-day="'+first+'" aria-current="'+(selectedDay?'date':'false')+
-        '" aria-label="'+date+', maior chance em uma hora '+peak+', total '+(span || 'do dia')+' '+total+'">'+
+        '" aria-label="'+date+', maior chance em uma hora '+peak+', total '+(span || 'do dia')+' '+total+
+        (emphasis ? ', '+emphasis : '')+'">'+
         '<span class="rain-head"><span>'+date+'</span><span class="peak">'+peak+
         '</span><span class="total">'+total+'</span></span>'+
-        (span && !sameSpan ? '<small>'+span+'</small>' : '')+'<span class="strip">'+strip+'</span></button>';
+        (span && !sameSpan ? '<small>'+span+'</small>' : '')+'<span class="strip">'+strip+'</span>'+
+        (emphasis ? '<small class="intense">'+emphasis+'</small>' : '')+'</button>';
     }).join('');
     return '<div class="rain-week">'+header+body+axis+
       '<p class="meta">Hora local. Toque no dia ou na faixa para escolher.</p>'+

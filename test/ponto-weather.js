@@ -91,10 +91,22 @@ function chart(list,field='temp',wn=false){
   }
   assert.deepEqual(a,{t:now,origin:'Open-Meteo',elevation:771,
     temp:20,feel:19,wind:0,dir:310,humid:82,pressure:1013,dew:null,cloud:null,vis:2.5,
-    gust:31,rain:1,chance:10,snow:0.1,uv:1,code:61,instantCode:1,prob:null,
+    gust:31,rain:1,chance:10,snow:0.1,uv:1,code:61,instantCode:1,prob:null,heavyCount:26,
     ranges:{rain:[4,28],wind:[3,27],temp:[23,47]},medians:{rain:16,wind:15,temp:35}});
   assert.equal(b.t,now+H);
   assert.equal(b.rain,2);
+  assert.equal(b.heavyCount,27);
+  const extremes = setup(({hourly},u) => {
+    if(u.searchParams.get('models')!=='gfs_seamless') return;
+    for(const k of Object.keys(hourly).filter(k=>k.startsWith('precipitation'))){
+      hourly[k] = [12,5.9,6];
+    }
+  });
+  assert.deepEqual((await extremes.load()).map(r=>r.heavyCount),[0,31]);
+  const oneMissing = setup(({hourly},u) => {
+    if(u.searchParams.get('models')==='gfs_seamless') hourly.precipitation_member08[1]=null;
+  });
+  assert.deepEqual((await oneMissing.load()).map(r=>r.heavyCount),[undefined,27]);
   assert.equal(b.vis,3.5);
   assert.equal(b.medians.temp,36);
   const split = chart([a,b]);
@@ -136,6 +148,8 @@ function chart(list,field='temp',wn=false){
   assert.equal(before.rain,1);
   assert.equal(at.origin,'WeatherNext 3');
   assert.deepEqual(at.prob,[25,50]);
+  assert.deepEqual(at.heavyRange,[0,10]);
+  assert.equal(at.heavyCount,undefined);
   assert.deepEqual(at.ranges,{rain:[0,2],temp:[18,22],wind:[0,4]});
   assert.deepEqual(at.medians,{rain:0.1,temp:20,wind:2});
   assert.equal(at.rain,1);
@@ -163,6 +177,7 @@ function chart(list,field='temp',wn=false){
   const crossed = setup(({hourly})=>{hourly.precipitation_p90[1]=0;});
   const [bad] = await crossed.load({source:'wn'});
   assert.equal(bad.prob,null);
+  assert.equal(bad.heavyRange,null);
   assert.equal(bad.ranges.rain,null);
   assert.equal(bad.medians.rain,null);
   assert.equal(bad.rain,1);

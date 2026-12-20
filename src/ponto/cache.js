@@ -30,7 +30,7 @@ const PointCache = (() => {
       for(const item of usable){
         const before = item.hours.length;
         item.hours = item.hours.filter(data => Array.isArray(data) &&
-          (data.length !== packedSize+1 || now-data[packedSize] < lifetime));
+          (data.length <= packedSize || now-data[packedSize] < lifetime));
         if(item.hours.length !== before) changed = true;
       }
       if(changed) write(usable.filter(item => item.hours.length));
@@ -41,13 +41,14 @@ const PointCache = (() => {
   function pack(row,at){
     const data = [row.t,...fields.map(k => row[k]),...bands.flatMap(k =>
       [row.ranges?.[k]?.[0],row.medians?.[k],row.ranges?.[k]?.[1]]),row.instantCode];
-    // Só as horas reaproveitadas precisam da data de consulta individual.
-    if(row.loaded !== at) data.push(row.loaded);
+    // O último par estende o formato sem invalidar as horas já salvas.
+    if(Number.isInteger(row.heavyCount)) data.push(row.loaded, row.heavyCount);
+    else if(row.loaded !== at) data.push(row.loaded);
     return data;
   }
   function unpack(data,at){
-    if(!Array.isArray(data) || data.length < packedSize-1 || data.length > packedSize+1) return;
-    if(data.length === packedSize+1){
+    if(!Array.isArray(data) || data.length < packedSize-1 || data.length > packedSize+2) return;
+    if(data.length > packedSize){
       const loaded = data[packedSize];
       if(!Number.isSafeInteger(loaded) || loaded > at || Date.now()-loaded >= lifetime) return;
       at = loaded;
@@ -68,6 +69,8 @@ const PointCache = (() => {
       row.ranges[field] = ok ? [lo,hi] : null;
       row.medians[field] = ok ? med : null;
     });
+    const count = data[packedSize+1];
+    if(row.ranges.rain && Number.isInteger(count) && count >= 0 && count <= 31) row.heavyCount = count;
     return row;
   }
   function load(place){

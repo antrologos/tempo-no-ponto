@@ -1,13 +1,13 @@
 {
   "name": "tempo-no-ponto",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "license": "MIT",
   "description": "Previsão do tempo e histórico de um ponto no mapa.",
   "scripts": {
     "build": "python3 build.py",
     "test:publico": "node test/ponto-semana-publica.js",
-    "test": "node test/ponto-time.js && node test/ponto-climate.js && node test/ponto-search.js && node test/pontoobs.js && node test/ponto-weather.js && node test/ponto-cache.js && node test/ponto-layers.js && node test/ponto.js && node test/ponto-futuro.js && node test/ponto-atualizacao.js && node test/ponto-fusos.js && node test/ponto-touch.js && node test/ponto-gps.js && node test/ponto-recent.js && node test/ponto-keys.js && node test/ponto-install.js && node test/ponto-pwa.js"
+    "test": "node test/ponto-time.js && node test/ponto-climate.js && node test/ponto-search.js && node test/pontoobs.js && node test/ponto-weather.js && node test/ponto-cache.js && node test/ponto-layers.js && node test/ponto.js && node test/ponto-futuro.js && node test/ponto-intensidade.js && node test/ponto-atualizacao.js && node test/ponto-fusos.js && node test/ponto-touch.js && node test/ponto-gps.js && node test/ponto-recent.js && node test/ponto-keys.js && node test/ponto-install.js && node test/ponto-pwa.js"
   },
   "devDependencies": {
     "maplibre-gl": "5.24.2",

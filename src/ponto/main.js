@@ -419,7 +419,11 @@ function switchSource() {
   toTop();
 }
 function chance(r) {
-  return r?.prob ? r.prob.join('–') + '%' : finite(r?.chance) ? round(r.chance) + '%' : '—';
+  if (r?.prob) return r.prob.join('–') + '%';
+  if (!finite(r?.chance)) return '—';
+  if (r.chance > 0 && r.chance < 1) return '<1%';
+  if (r.chance > 99 && r.chance < 100) return '>99%';
+  return round(r.chance) + '%';
 }
 function interval(ts) {
   return clock.hour(ts, true) + ' a ' + clock.hour(ts + HOUR, true);
@@ -431,16 +435,68 @@ function slotTitle(ts = t) {
 function available(r, past) {
   return !!r?.origin && (finite(r[mode]) || (mode === 'rain' && !past && chance(r) !== '—'));
 }
+function rainIntensity(r) {
+  // O volume pode incluir neve. Evitar anunciá-la como chuva líquida.
+  if (r.snow > 0 && r.rain >= 6) return 'Precipitação intensa';
+  if (r.code === 67) return 'Chuva congelante forte';
+  if (r.code === 66 || r.code === 56 || r.code === 57) return 'Precipitação congelante';
+  if (r.rain >= 6) return RainGuide.label(r.rain);
+  if (r.code === 82) return 'Pancadas muito fortes';
+  if (r.code === 65) return 'Chuva forte';
+  return '';
+}
 function risks(r) {
   const tags = [];
   if (r.code === 97) tags.push('Trovoada forte');
   else if ([96,99].includes(r.code)) tags.push('Trovoada com granizo');
   else if (r.code === 95) tags.push('Trovoada');
+  const intensity = rainIntensity(r);
+  if (intensity) tags.push(intensity);
+  if (r.wind >= 45) tags.push('Vento de ' + fp(r.wind, 'wind'));
   if (r.gust >= 45) tags.push('Rajadas de ' + fp(r.gust, 'gust'));
   if ([45,48].includes(r.instantCode)) tags.push('Neblina');
   if (finite(r.vis) && r.vis < 1) tags.push('Visibilidade abaixo de 1 km');
   if (r.snow > 0) tags.push('Neve');
   return tags;
+}
+function rainInfo() {
+  // Só confrontar consultas válidas, já presentes na memória deste ponto.
+  // Ao mudar a localização, choose() apaga as duas séries.
+  const box = $('rain-info'), body = $('rain-info-body');
+  const pair = forecastMaps.map(series => series.get(t));
+  const current = pair[Number(wn)];
+  const hasRain = r => freshRow(r) && (finite(r.rain) || chance(r) !== '—');
+  box.hidden = mode !== 'rain' || t < now() || !hasRain(current);
+  if (box.hidden) {
+    body.replaceChildren();
+    return;
+  }
+  const [main, experimental] = pair, both = pair.every(hasRain);
+  $('rain-info-label').textContent = both ? 'Comparar a chuva nesta hora' : 'Pode chover forte nesta hora?';
+  const sourceRow = (name, r) => '<tr><th scope="row">' + name + '</th><td>' + escapeHTML(chance(r)) +
+    '</td><td>' + fp(r.rain, 'rain') + '</td></tr>';
+  const summary = both ? '<table><caption>' + interval(t) + ' · hora local</caption>' +
+    '<thead><tr><th>Previsão</th><th>Chance</th><th>Volume</th></tr></thead><tbody>' +
+    sourceRow('Principal', main) + sourceRow('WeatherNext 3', experimental) + '</tbody></table>' +
+    '<p class="meta">A principal indica a chance de mais de 0,1 mm. O WeatherNext 3 estima uma faixa para 0,2 mm ou mais e mostra o volume médio.' +
+    (pair.some(r => !finite(r.rain) || chance(r) === '—') ? ' O traço indica falta de dados.' : '') +
+    (main.chance === 0 ? ' Mesmo com 0%, ainda pode chover no local.' : '') + '</p>' : '';
+  const info = [];
+  if (!wn || both) {
+    const n = main.heavyCount;
+    info.push(Number.isInteger(n)
+      ? '<b>GFS</b> · ' + n + ' de ' + PointWeather.memberCount + ' cenários com 6 mm ou mais.' +
+        (n === 0 ? ' Mesmo assim, uma pancada forte pode ocorrer.' : ' Essa contagem serve de comparação com a previsão principal.')
+      : '<b>GFS</b> · Sem o conjunto completo de cenários para conferir a intensidade.');
+  }
+  if (wn || both) {
+    const range = experimental.heavyRange;
+    info.push('<b>WeatherNext 3</b> · ' + (range ?
+      'Chance estimada de <span>' + range.join('–') + '%</span> de atingir 6 mm ou mais.' :
+      'Sem faixa de chance para esse volume.'));
+  }
+  body.innerHTML = summary + '<p><b>Chuva forte</b> · A partir de 6 mm em uma hora na escala do app.</p>' +
+    info.map(line => '<p>' + line + '</p>').join('');
 }
 $('conditions').onclick = async () => {
   if (task && task.start <= t && task.end > t) {
@@ -453,13 +509,16 @@ $('conditions').onclick = async () => {
   modal(
     'Condições por hora',
     (issue ? '<p class="week-warning">' + escapeHTML(issue) + ' Alguns horários podem estar desatualizados ou sem dados.</p>' : '') +
-    '<p>O modelo pode indicar neblina ou trovoadas. Uma hora sem indicação não garante céu limpo. Visibilidade baixa também pode ocorrer por outras causas.</p><p class="meta">Previsão e estimativa passada. Para alertas no Brasil, consulte o <a href="https://alertas2.inmet.gov.br/" target="_blank" rel="noopener">INMET</a>.</p>' +
+    '<p>' + (wn ? 'Esta previsão do WeatherNext 3 não informa trovoadas, rajadas ou visibilidade.' :
+      'O modelo pode indicar neblina ou trovoadas. Visibilidade baixa também pode ocorrer por outras causas.') +
+      ' Uma hora sem indicação não garante céu limpo.</p><p class="meta">Previsão e estimativa passada. Para alertas no Brasil, consulte o <a href="https://alertas2.inmet.gov.br/" target="_blank" rel="noopener">INMET</a>.</p>' +
       times
         .map((time) => {
           const r = rows.get(time) || {};
           const tags = risks(r);
+          const forecastWN = r.origin === 'WeatherNext 3';
           const condition = tags.join(' · ') || (!r.origin ? 'Sem dados' :
-            finite(r.code) && finite(r.instantCode) ? 'Sem indicação' : 'Sem código de tempo');
+            forecastWN || (finite(r.code) && finite(r.instantCode)) ? 'Sem indicação entre os dados disponíveis' : 'Sem código de tempo');
           return (
             '<button class="option ' +
             (time === t ? 'active' : '') +
@@ -471,10 +530,8 @@ $('conditions').onclick = async () => {
             condition +
             '<small>' +
             (time < now() ? 'Passado · ' : '') +
-            'Visibilidade ' +
-            fp(r.vis, 'vis') +
-            ' · Rajadas ' +
-            fp(r.gust, 'gust') +
+            'Precipitação ' + fp(r.rain, 'rain') + ' · Vento ' + fp(r.wind, 'wind') +
+            (forecastWN ? '' : ' · Visibilidade ' + fp(r.vis, 'vis') + ' · Rajadas ' + fp(r.gust, 'gust')) +
             '</small></span>' +
             icon('next') +
             '</button>'
@@ -512,7 +569,8 @@ function description(r, past) {
   if (past) return 'Chuva estimada para esta área';
   const low = r.prob?.[0] ?? r.chance,
     high = r.prob?.[1] ?? r.chance;
-  if (!finite(low)) return 'Sem previsão de chance para esta hora.';
+  if (!finite(low)) return 'Chance de chuva indisponível para esta hora.';
+  if (!finite(r.rain)) return 'A chance está disponível. Falta o volume para esta hora.';
   if (!wn && r.rain >= .2 && high < 25)
     return 'A chance é baixa, mas há previsão de ' + fp(r.rain, 'rain') + ' nesta hora.';
   return (
@@ -598,7 +656,7 @@ function render() {
   const volumeLabel = wn ? 'Volume médio na hora' : 'Quantidade na hora';
   $('metrics').innerHTML =
     rain && !past
-      ? metric(chance(r), 'Chance de chover') +
+      ? metric(escapeHTML(chance(r)), chance(r) === '—' ? 'Chance indisponível' : 'Chance de chover') +
         metric(
           value,
           volumeLabel + (v === 0 ? '' : ' · ' + (finite(v) ? label.toLowerCase() : 'sem dados'))
@@ -618,7 +676,11 @@ function render() {
           : 'O modelo estima o que aconteceu na área. Não é uma medição no marcador.'
       );
   } else if (rain) {
-    if (zeroRisk)
+    if (!available(r, past)) {
+      if (!task) detail.push('Faltam a chance e a quantidade de chuva para esta hora.');
+    } else if (!finite(v)) detail.push('Sem volume para estimar a intensidade da chuva.');
+    else if (chance(r) === '—') detail.push('O volume previsto não indica a chance de chover.');
+    else if (zeroRisk)
       detail.push(
         wn ? 'A média arredondada é 0,0 mm. Alguns cenários ainda podem ter chuva.' :
           'Ainda pode chover. A chance e a quantidade de chuva são calculadas separadamente.'
@@ -626,7 +688,8 @@ function render() {
     else if (!wn && v >= .2 && finite(r.chance) && r.chance < 25)
       detail.push('As duas estimativas divergem. A porcentagem indica a chance de chover e o volume vem de outro cálculo.');
     else detail.push('A chance indica se pode chover. A barra mostra quanta água pode cair em uma hora.');
-    if (wn)
+    if (!wn && r.chance === 0) detail.push('Mesmo com 0% informado pela fonte, ainda pode chover no local.');
+    if (wn && available(r, past))
       detail.push(
         'A faixa de chance é aproximada. O volume é a média de todos os cenários, inclusive os secos.'
       );
@@ -661,6 +724,7 @@ function render() {
     : escapeHTML(obsStatus || 'Sem medição próxima para conferir esta hora.');
   $('source').textContent = wn ? 'WeatherNext 3' : 'Principal · Open-Meteo';
   $('alt').innerHTML = (wn ? 'Voltar à principal' : 'Ver WeatherNext 3') + icon('next');
+  rainInfo();
   $('plot').setAttribute('aria-valuemax', times.length - 1);
   $('plot').setAttribute('aria-valuenow', times.indexOf(t));
   $('plot').setAttribute(
@@ -674,7 +738,7 @@ function render() {
       'aria-pressed',
       b.dataset.mode === 'more' ? !quickModes.includes(mode) : mode === b.dataset.mode
     );
-  $('conditions').hidden = wn;
+  $('conditions').textContent = wn ? 'Chuva, vento e neve por hora' : 'Chuva, vento e outros riscos por hora';
   $('other').textContent = (past ? 'Estimativas' : 'Outros indicadores') + ' às ' + clock.hour(t);
   $('extras').innerHTML = modes()
     .filter((m) => m !== mode)
@@ -1425,7 +1489,8 @@ $('table').onclick = async () => {
             '<small>' +
             (time > lastSlot() ? 'Fora do período da previsão' : !available(r,past) ? 'Sem dados' :
               past ? 'Estimativa passada' : rain ? chance(r) === '—' ? 'Chance indisponível' :
-              'Chance de chover ' + chance(r) + (finite(r.rain) ? '' : ' · Volume indisponível') : 'Previsão') +
+              'Chance de chover ' + escapeHTML(chance(r)) + (finite(r.rain) ? '' : ' · Volume indisponível') : 'Previsão') +
+            (rain && !past && r?.origin && rainIntensity(r) ? ' · ' + rainIntensity(r) : '') +
             '</small></span><span>' +
             fp(r?.[mode], mode) +
             '</span></button>'
