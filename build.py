@@ -14,7 +14,7 @@ SCRIPTS = (
     'ponto/install.js', 'vendor/tz.js', 'solar.js', 'places-br.js', 'rain-guide.js',
     'weathernext.js', 'ponto/time.js', 'ponto/weather.js', 'ponto/observations.js',
     'ponto/layers.js', 'ponto/climate.js', 'ponto/charts.js', 'ponto/recent.js',
-    'ponto/cache.js', 'ponto/keys.js', 'ponto/main.js',
+    'ponto/cache.js', 'ponto/week.js', 'ponto/keys.js', 'ponto/main.js',
 )
 
 

@@ -21,6 +21,15 @@ const PointLayers = (() => {
   const nowHour = () => Math.floor(Date.now() / HOUR) * HOUR;
   const fresh = t => t <= Date.now() && Date.now() - t < 30 * MIN;
 
+  // Mesmos dias UTC do gráfico. A janela normal ainda traz uma amostra a mais
+  // para o acumulado da hora +72. Só ao avançar pedimos o restante da rodada.
+  function forecastWindow(hour,t,wn){
+    const limit = PointWeather.limit(wn,hour);
+    const split = hour + 73*HOUR;
+    const late = t >= split;
+    return {late,limit,first:late ? split : hour-(wn ? 0 : 24)*HOUR,end:late ? limit : split};
+  }
+
   function stamp(t, zone, interval){
     const format = opt => new Intl.DateTimeFormat('pt-BR', {
       hour:'2-digit', minute:'2-digit', timeZone:zone || 'UTC', ...opt
@@ -140,13 +149,13 @@ const PointLayers = (() => {
   function near(ref,view){
     return Math.hypot((inverse(view.y)-ref.lat)/step,wrap(view.x-ref.lon)/ref.dx) <= 1;
   }
-  function limits(points,hour,mode){
+  function limits(points,span,mode){
     const values = [];
     let locations = 0;
     for(const p of points){
       const series = [];
-      for(let h=-24;h<=72;h++){
-        const v = sample(p,mode,hour+h*HOUR);
+      for(let t=span.first;t<span.end;t+=HOUR){
+        const v = sample(p,mode,t);
         if(v != null) series.push(v);
       }
       if(series.length >= 24){ values.push(...series); locations++; }
@@ -161,7 +170,8 @@ const PointLayers = (() => {
     return [middle-radius,middle+radius];
   }
 
-  async function grid({nx,ny,left,top,dx,dy,res,latitudes}, task, ref, extra){
+  async function grid({area,ref,extra,span},task){
+    const {nx,ny,left,top,dx,dy,res,latitudes} = area;
     const latitude = [], longitude = [];
     for(let j=0; j<ny; j++) for(let i=0; i<nx; i++){
       latitude.push((latitudes?.[j] ?? inverse(top-j*dy)).toFixed(4));
@@ -176,12 +186,20 @@ const PointLayers = (() => {
     const variables = res ? weatherNext : extra ? extraFields : primary;
     const params = new URLSearchParams({
       latitude, longitude, models:'best_match', hourly:variables.map(k=>PointWeather.fields[k][0]).join(','),
-      timezone:'GMT', timeformat:'unixtime', past_hours:24, forecast_hours:74
+      timezone:'GMT', timeformat:'unixtime'
     });
+    if(span.late){
+      // end_hour é inclusivo. No fim da rodada não há hora extra.
+      const iso = t => new Date(t).toISOString().slice(0,16);
+      params.set('start_hour',iso(span.first));
+      params.set('end_hour',iso(span.end-HOUR));
+    } else {
+      params.set('past_hours',res ? '0' : '24');
+      params.set('forecast_hours','74');
+    }
     if(res){
       params.set('cell_selection','nearest');
       params.set('models','google_weathernext3_ensemble_mean');
-      params.set('past_hours','0');
     }
     const endpoint = res ? 'https://ensemble-api.open-meteo.com/v1/ensemble' : 'https://api.open-meteo.com/v1/forecast';
     const rows = await get(endpoint + '?' + params, task);
@@ -208,8 +226,8 @@ const PointLayers = (() => {
       const regional = Math.min(dx*(nx-1),dy*(ny-1)) >= step / Math.cos(ref.lat*RAD);
       const ranges = {};
       for(const mode of temperatures){
-        ranges[mode] = limits(refs,ref.hour,mode);
-        if(!ranges[mode] && regional) ranges[mode] = limits(samples,ref.hour,mode);
+        ranges[mode] = limits(refs,span,mode);
+        if(!ranges[mode] && regional) ranges[mode] = limits(samples,span,mode);
       }
       if(temperatures.some(k => ranges[k])) ref.ranges = ranges;
     }
@@ -483,7 +501,7 @@ const PointLayers = (() => {
             frames.unshift([t,img]);
           }
           entry.frames = frames;
-        } else entry.points = await grid(entry.area,job,entry.ref,entry.extra);
+        } else entry.points = await grid(entry,job);
         if(job.signal.aborted) return;
         if(radar) cache.radar = entry;
         else {
@@ -505,13 +523,18 @@ const PointLayers = (() => {
       const {mode,t,lat,lon} = state;
       const kind = mode === 'radar' ? 'radar' : Object.hasOwn(FIELDS,mode) ? 'grid' : '';
       const view = kind === 'grid' && viewport(map);
+      const hour = nowHour();
+      const wn = state.wn && t >= hour;
+      const span = kind === 'grid' && forecastWindow(hour,t,wn);
       let message = '';
       if(!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat)>85 || Math.abs(lon)>180)
         message = 'Camada indisponível nesta região.';
       else if(kind === 'radar' && Math.abs(lat) > 70)
         message = 'RainViewer · Fora da região atendida.';
-      else if(kind === 'grid' && (!Number.isFinite(t) || t < nowHour()-24*HOUR || t > nowHour()+72*HOUR))
-        message = 'Cores disponíveis de 24 h atrás até 72 h à frente.';
+      else if(kind === 'grid' && (!Number.isSafeInteger(t) || t%HOUR || t < hour-24*HOUR))
+        message = 'O histórico em cores cobre as últimas 24 horas.';
+      else if(kind === 'grid' && t + (PointWeather.fields[mode][4] || 0) >= span.limit)
+        message = 'Sem previsão para esta hora no fim do período disponível.';
       else if(kind === 'grid' && !view)
         message = 'Aproxime o mapa para ver a previsão regional.';
       if(!kind || message){
@@ -519,12 +542,13 @@ const PointLayers = (() => {
         publish(message,[],message ? 'unavailable' : '');
         return;
       }
-      const res = kind === 'grid' && state.wn && t >= nowHour() ? (fine.includes(mode) ? .05 : .1) : undefined;
+      const res = kind === 'grid' && wn ? (fine.includes(mode) ? .05 : .1) : undefined;
       const extra = !res && extraFields.includes(mode);
       const key = [kind,lat,lon].join('/');
       const isValid = entry => entry?.kind === kind && (kind === 'radar'
         ? entry.key === key && Date.now()-entry.at < 5*MIN
-        : entry.extra === extra && entry.area.res === res && entry.hour === nowHour() && Date.now()-entry.at < 30*MIN && covers(entry.area,view));
+        : entry.extra === extra && entry.area.res === res && entry.hour === hour &&
+          entry.span.late === span.late && Date.now()-entry.at < 30*MIN && covers(entry.area,view));
       if(isValid(current)){ show(); return; }
       clear();
       const cached = kind === 'grid' ? cache.grid.find(isValid) : cache.radar;
@@ -533,12 +557,14 @@ const PointLayers = (() => {
         show();
         return;
       }
-      current = {kind,key,extra,at:Date.now(),hour:nowHour(),area:view && (res ? nativeGrid(view,res) : regionGrid(view))};
+      current = {kind,key,extra,at:Date.now(),hour,span,area:view && (res ? nativeGrid(view,res) : regionGrid(view))};
       task = new AbortController();
       if(kind === 'radar') load(current,task);
       else {
-        current.ref = cache.references.find(r => nowHour()-r.hour < 6*HOUR && near(r,view)) ||
-          {...reference(view),hour:nowHour()};
+        // A escala sobrevive à troca de janela e de modelo. Ao abrir o mapa
+        // já em uma data distante, as referências vêm do período consultado.
+        current.ref = cache.references.find(r => hour-r.hour < 6*HOUR && near(r,view)) ||
+          {...reference(view),hour};
         publish('Buscando previsão regional…',[],'loading');
         timer = setTimeout(() => load(current,task), 350);
       }

@@ -53,6 +53,23 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
           }));
           const longitude = q.get('longitude').split(',').map(Number);
           const requested = q.get('hourly').split(',');
+          if (q.has('start_hour')) {
+            const start = Date.parse(q.get('start_hour')+'Z'), last = Date.parse(q.get('end_hour')+'Z');
+            const time = Array.from({length:(last-start)/H+1}, (_,i)=>(start+i*H)/1000);
+            const fields = {
+              precipitation:['mm',time.map((_,i)=>i === 1 ? 5 : i === 2 ? null : 2.5)],
+              temperature_2m:['°C',time.map((_,i)=>i%2 ? 22 : 12)],
+              cloud_cover:['%',time.map(()=>60)],
+              relative_humidity_2m:['%',time.map(()=>80)],
+              visibility:['m',time.map(()=>4000)]
+            };
+            return Response.json(q.get('latitude').split(',').map((lat,i)=>{
+              const hourly = {time}, hourly_units = {time:'unixtime'};
+              for(const k of requested) if(fields[k]) [hourly_units[k],hourly[k]]=fields[k];
+              return {location_id:i || undefined,latitude:+lat,longitude:longitude[i],
+                utc_offset_seconds:0,hourly,hourly_units};
+            }));
+          }
           const rows = q.get('latitude').split(',').map((lat,i) => {
             // A posição 1 é o instante escolhido, a 2 é o fim da sua hora.
             const fields = {
@@ -70,11 +87,15 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
               visibility:['m',[2000,500,-1,7000,13000]],
               snowfall:['cm',[0,null,1.5,0,-1]]
             };
-            const hourly = {time:[-1,0,1,2,3].map(k=>(now+k*H)/1000)};
+            const hourly = {time:[-1,0,1,2,3,72,73].map(k=>(now+k*H)/1000)};
             const hourly_units = {time:'unixtime'};
             // Uma consulta não pode fornecer por engano variáveis de outro grupo.
             for (const name of requested) {
-              if (fields[name]) [hourly_units[name], hourly[name]] = fields[name];
+              if (fields[name]) {
+                const [unit,series] = fields[name];
+                hourly_units[name] = unit;
+                hourly[name] = series.concat(name==='precipitation' ? [0,2.5] : [null,null]);
+              }
             }
             return {location_id:i || undefined, latitude:+lat, longitude:longitude[i],
               utc_offset_seconds:0, hourly_units, hourly};
@@ -137,8 +158,8 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
         assert.ok(Math.abs(pixel[i-1]-(a[i]+(b[i]-a[i])*f))<=2,mode+' '+value+' · '+pixel);
     }
     await set('off');
-    await set('rain',{t:now+73*H});
-    assert.match(await text(),/72 h/);
+    await set('rain',{t:now-25*H});
+    assert.match(await text(),/24 horas/);
     assert.deepEqual(await calls(),[]);
 
     await set('rain');
@@ -148,6 +169,7 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
     assert.equal(q.get('models'),'best_match');
     assert.equal(q.get('forecast_hours'),'74');
     assert.equal(q.get('past_hours'),'24');
+    assert.ok(!q.has('start_hour') && !q.has('end_hour'));
     assert.match(await text(),/Open-Meteo.*01\/01.*23:00–00:00.*mm/);
     assert.equal(await page.locator('.ponto-amostras').count(),0);
     assert.equal((await sample(45,45))[3],0,'unidade incorreta não vira zero');
@@ -335,6 +357,69 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
     await wait();
     assert.doesNotMatch(await text(),/WeatherNext/);
     assert.match(await text(),/Estimativa/);
+
+    // O total da hora +72 termina na marca de +73, comum às duas janelas.
+    const beforeLate = (await calls()).length;
+    const regionalRange = await range();
+    const day = Math.floor(now/(24*H))*24*H;
+    const mainEnd = day+16*24*H, wnEnd = day+15*24*H;
+    const late = now+73*H;
+    const checkLate = async wn => {
+      const url = new URL((await calls()).at(-1)), params = url.searchParams;
+      assert.equal(url.hostname,wn ? 'ensemble-api.open-meteo.com' : 'api.open-meteo.com');
+      assert.equal(params.get('models'),wn ? 'google_weathernext3_ensemble_mean' : 'best_match');
+      assert.equal(Date.parse(params.get('start_hour')+'Z'),late);
+      assert.equal(Date.parse(params.get('end_hour')+'Z'),(wn ? wnEnd : mainEnd)-H);
+      assert.ok(!params.has('forecast_hours') && !params.has('past_hours'));
+    };
+    await set('rain',{t:late-H});
+    await color('rain',2.5);
+    assert.equal((await calls()).length,beforeLate,'+72 h usa a amostra final da consulta normal');
+    await set('rain',{t:late});
+    await wait();
+    await checkLate(false);
+    await color('rain',5);
+    await set('rain',{t:late+H});
+    assert.ok(!await active(),'lacuna da previsão distante não vira chuva zero');
+    await set('rain',{t:mainEnd-2*H});
+    await color('rain',2.5);
+    await set('rain',{t:mainEnd-H});
+    assert.ok(!await active(),'sem o final da hora não há acumulado');
+    await set('temp',{t:mainEnd-H});
+    await wait();
+    assert.deepEqual(await range(),regionalRange,'a escala regional é mantida entre períodos');
+    await color('temp',12);
+    await set('temp',{t:mainEnd});
+    assert.ok(!await active());
+    await set('temp');
+    await wait();
+    assert.equal((await calls()).length,beforeLate+1,'voltar à data inicial reutiliza a primeira consulta');
+    await set('vis',{t:late});
+    await wait();
+    await checkLate(false);
+    await color('vis',4);
+    await set('humid',{wn:true,t:wnEnd-H});
+    await wait();
+    await checkLate(true);
+    assert.ok((await spacing()).every(n=>n>=5 && n<6));
+    await color('humid',80);
+    await set('cloud',{wn:true,t:late});
+    await wait();
+    await checkLate(true);
+    assert.ok((await spacing()).every(n=>n>10 && n<12));
+    await color('cloud',60);
+    await set('rain',{wn:true,t:wnEnd-H});
+    assert.ok(!await active());
+    await set('cloud',{wn:true,t:wnEnd});
+    assert.ok(!await active());
+    assert.equal((await calls()).length,beforeLate+4,'grupos, períodos e resoluções em caches distintos');
+    // Abrir diretamente o último dia em uma região nova deve gerar escala
+    // com os dados desse período, sem buscar uma janela adicional.
+    await page.evaluate(()=>{ m.jumpTo({center:[-60,-3],zoom:11}); });
+    await set('temp',{wn:true,t:wnEnd-H});
+    await wait();
+    assert.deepEqual(await range(),[11,23]);
+    assert.equal((await calls()).length,beforeLate+5);
     await page.evaluate(()=>{ m.jumpTo({zoom:2}); });
     assert.ok(!await active());
     assert.match(await text(),/Aproxime/);

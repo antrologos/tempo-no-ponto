@@ -1309,3 +1309,113 @@ header #intro {
   padding: 6px 0 2px;
   color: #705019;
 }
+
+/* Previsão semanal. As duas réguas conservam seus limites entre semanas. */
+.week-source {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--sub);
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+.week-tabs {
+  display: flex;
+  background: var(--light);
+  border-radius: 13px;
+  padding: 3px;
+  margin-bottom: 12px;
+}
+.week-tabs button {
+  flex: 1;
+  font-size: 14px;
+  padding: 3px;
+  border-radius: 10px;
+  min-height: 40px;
+}
+.week-tabs [aria-pressed="true"] {
+  background: var(--ink);
+  color: white;
+}
+.week-scale, .week-axis {
+  display: flex;
+  gap: 2px;
+  color: var(--sub);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.week-scale span {
+  flex: 1;
+  text-align: center;
+}
+.week-scale i {
+  display: block;
+  height: 7px;
+  border-radius: 2px;
+  margin-bottom: 4px;
+}
+.rain-head {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 30% 40% 30%;
+  align-items: center;
+  text-align: center;
+  line-height: 1.2;
+}
+.rain-head > :first-child {
+  text-align: left;
+}
+.rain-head > :last-child {
+  text-align: right;
+}
+.rain-week > .rain-head {
+  margin: 14px 0 4px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.heat.rain-day {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-radius: 4px;
+  width: 100%;
+  padding: 7px 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.rain-day .peak { color: var(--deep); }
+.rain-day[aria-current="date"] .rain-head > :first-child {
+  text-decoration: underline var(--yellow) 3px;
+  text-underline-offset: 2px;
+}
+.rain-day .strip {
+  width: 100%;
+}
+.rain-day .strip i {
+  height: 19px;
+  border-right: 1px solid #ffffff9c;
+}
+.rain-day .strip .quarter:not(:first-child) {
+  box-shadow: inset 1px 0 #13263d42;
+}
+.rain-day .strip .past { filter: grayscale(1); }
+.rain-day .strip .missing {
+  background: repeating-linear-gradient(45deg,#cbd4e1 0 2px,white 2px 5px);
+}
+.week-axis {
+  justify-content: space-between;
+}
+.rain-week p.meta { margin: 9px 0 0; }
+.week-warning {
+  padding: 10px;
+  background: #fff6d8;
+  font-size: 14px;
+  border-radius: 10px;
+  margin: 6px 0 12px;
+}
+@media (max-width: 369px) {
+  dialog:has(.rain-week) { padding: 15px; }
+  .heat.rain-day { font-size: 13px; }
+  .week-scale, .rain-week > .rain-head { font-size: 11px; }
+  .week-source { font-size: 12px; }
+}

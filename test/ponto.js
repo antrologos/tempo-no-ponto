@@ -144,14 +144,16 @@ async function gesture(p, rotate) {
       }
       if (u.hostname === 'tilecache.rainviewer.com')
         return route.fulfill({ body:radarTile, contentType:'image/png' });
-      if (q.has('hourly') && q.has('forecast_hours')) {
+      if (q.has('hourly') && q.get('latitude')?.includes(',')) {
         grids.push(new URLSearchParams(q));
         if (gridFailure === 'http') return route.fulfill({ status: 503 });
         const past = Number(q.get('past_hours'));
         const start = Math.floor(Date.now()/H)*H - past*H;
         const iso = t => new Date(t).toISOString().slice(0,16);
-        q.set('start_hour', iso(start));
-        q.set('end_hour', iso(start + (past + Number(q.get('forecast_hours')) - 1)*H));
+        if(q.has('forecast_hours')) {
+          q.set('start_hour', iso(start));
+          q.set('end_hour', iso(start + (past + Number(q.get('forecast_hours')) - 1)*H));
+        }
         const lat = q.get('latitude').split(','), lon = q.get('longitude').split(',');
         return route.fulfill({ json: lat.map((v,i) => {
           q.set('latitude', v);

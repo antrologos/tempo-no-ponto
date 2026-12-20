@@ -99,6 +99,9 @@ const PointWeather = (() => {
     }
     if(row.vis!==null) row.vis /= 1000;
     if(!Number.isInteger(row.code)) row.code = null;
+    // A neblina é instantânea. A trovoada acompanha a precipitação no intervalo.
+    const instant = value('code',row.t);
+    row.instantCode = Number.isInteger(instant) ? instant : null;
   }
 
   // P10, P50 e P90 pertencem ao mesmo conjunto e instante. A previsão
@@ -138,6 +141,9 @@ const PointWeather = (() => {
     row.feel = value('feel',row.t);
   }
 
+  // Fim exclusivo da janela publicada, contado em dias UTC, inclusive hoje.
+  const horizon = (wn, now=Date.now()) => (Math.floor(now/DAY) + (wn ? 15 : 16)) * DAY;
+
   async function load({lat,lon,start,end,source='main',signal}){
     cancelled(signal);
     if(!Number.isFinite(lat) || Math.abs(lat)>90 || !Number.isFinite(lon) || Math.abs(lon)>180)
@@ -152,7 +158,7 @@ const PointWeather = (() => {
       prob:null,elevation:null,origin:null
     }));
     const now = Math.floor(Date.now()/HOUR)*HOUR, today = Math.floor(now/DAY)*DAY;
-    const recent = today-7*DAY, limit = today+(source==='wn' ? 15 : 16)*DAY;
+    const recent = today-7*DAY, limit = horizon(source==='wn',now);
     // Fim inclusivo no provedor. Pedir uma amostra extra para a chuva
     // da última hora, respeitando o limite UTC de cada fonte.
     const jobs = [];
@@ -176,7 +182,13 @@ const PointWeather = (() => {
     for(const [i,job] of jobs.entries()){
       const result = results[i];
       if(result.status==='rejected'){
-        if(job.origin) failure = result.reason;
+        if(job.origin){
+          failure = result.reason;
+          // O histórico pode estar disponível mesmo quando a previsão falhou.
+          // Manter o motivo por período para que as lacunas possam ser retentadas.
+          for(const row of rows) if(row.t>=job.first && row.t<job.stop)
+            row.issue = failure instanceof AppError ? failure.message : 'Não foi possível consultar a previsão.';
+        }
         continue;
       }
       const data = result.value;
@@ -195,5 +207,5 @@ const PointWeather = (() => {
     return rows;
   }
 
-  return {load,fields};
+  return {load,fields,limit:horizon};
 })();

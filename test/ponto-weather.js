@@ -91,7 +91,7 @@ function chart(list,field='temp',wn=false){
   }
   assert.deepEqual(a,{t:now,origin:'Open-Meteo',elevation:771,
     temp:20,feel:19,wind:0,dir:310,humid:82,pressure:1013,dew:null,cloud:null,vis:2.5,
-    gust:31,rain:1,chance:10,snow:0.1,uv:1,code:61,prob:null,
+    gust:31,rain:1,chance:10,snow:0.1,uv:1,code:61,instantCode:1,prob:null,
     ranges:{rain:[4,28],wind:[3,27],temp:[23,47]},medians:{rain:16,wind:15,temp:35}});
   assert.equal(b.t,now+H);
   assert.equal(b.rain,2);
@@ -237,6 +237,15 @@ function chart(list,field='temp',wn=false){
   const mixed = await partial.load({source:'wn',start:now-H});
   assert.equal(mixed[0].wind,0);
   assert.equal(mixed[1].origin,null);
+  assert.match(mixed[1].issue,/indisponível/);
+  assert.equal(mixed[0].issue,undefined);
+  const fog = setup(({hourly}) => {
+    if(hourly.weather_code) hourly.weather_code = [0,45,95];
+  });
+  const [dry,mist] = await fog.load();
+  assert.equal(dry.instantCode,0);
+  assert.equal(mist.instantCode,45);
+  assert.equal(mist.code,95);
   await assert.rejects(partial.load({source:'wn'}),AppError);
   await assert.rejects(setup(()=>({ok:false,status:429})).load(),{status:429});
   await assert.rejects(setup(body=>{body.latitude+=10;}).load(),AppError);

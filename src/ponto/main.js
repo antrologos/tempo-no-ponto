@@ -94,7 +94,7 @@ let t = now(),
   rows = forecastMaps[0],
   msgTimer;
 let rolling = true;
-let pending,
+let observationRequest,
   task,
   problem = '',
   observations = new Map(),
@@ -179,8 +179,10 @@ function choose(p) {
   radarTime = null;
   follow = follow || t === now();
   if (follow) t = now();
-  pending?.abort();
-  task = null;
+  if ($('dialog').open) closeModal();
+  cancelRequest();
+  observationRequest?.abort();
+  observationRequest = null;
   reverseGPS?.abort();
   place = {
     lat: p.lat, lon: p.lon, label: p.label || neutral,
@@ -197,7 +199,6 @@ function choose(p) {
   clock = PointTime.at(zone);
   forecastMaps.forEach((m) => m.clear());
   for (const saved of PointCache.load(place)) forecastMaps[0].set(saved.t, saved);
-  pending = null;
   observations.clear();
   obsStatus = '';
   problem = '';
@@ -219,10 +220,13 @@ function refreshWindow(force = false) {
     request(start, (clock.hours(PointTime.add(today, 3)).at(-1) ?? now() + 3 * DAY) + HOUR, force);
   } else {
     const h = clock.hours(date);
-    request(h[0], h.at(-1) + HOUR, force);
+    request(h[0], min(h.at(-1) + HOUR, maxTime()), force);
   }
 }
-function readObservations(elevation, signal) {
+function readObservations(elevation) {
+  observationRequest?.abort();
+  observationRequest = new AbortController();
+  const { signal } = observationRequest;
   obsStatus = 'Buscando leituras próximas…';
   observations.clear();
 
@@ -240,21 +244,25 @@ function readObservations(elevation, signal) {
       }
     });
 }
+function cancelRequest() {
+  task?.controller.abort();
+  task = null;
+}
+function freshRow(row) {
+  return row?.origin && !row.issue && Date.now() - row.loaded < 30 * 60000;
+}
 function cached(start, end) {
   for (let time = start; time < end; time += HOUR) {
     const r = rows.get(time);
-    if (!r || Date.now() - r.loaded > 30 * 60000) return false;
+    if (!freshRow(r)) return false;
   }
   return true;
 }
-async function request(start, end, force = false) {
+async function request(start, end, force = false, owner) {
   if (!force && cached(start, end)) {
     if (rows.get(t)?.fromCache) {
       PointRecent.record(place);
-      if (!pending) {
-        pending = new AbortController();
-        readObservations(rows.get(t).elevation, pending.signal);
-      }
+      if (!observationRequest) readObservations(rows.get(t).elevation);
     }
     problem = '';
     render();
@@ -264,10 +272,15 @@ async function request(start, end, force = false) {
     render();
     return task.promise;
   }
-  pending?.abort();
-  const controller = (pending = new AbortController()),
-    signal = controller.signal;
-  const job = (task = { start, end, wn });
+  cancelRequest();
+  const controller = new AbortController(), { signal } = controller;
+  const job = (task = { start, end, wn, controller });
+  owner?.addEventListener('abort', () => {
+    if (task !== job) return;
+    cancelRequest();
+    if (!rows.get(t)?.origin) refreshWindow();
+    else render();
+  }, { once: true });
   problem = '';
   render();
   job.promise = (async () => {
@@ -275,21 +288,35 @@ async function request(start, end, force = false) {
       // Ignorar toques substituídos antes de consultar os provedores.
       await new Promise((resolve) => setTimeout(resolve, 220));
       if (signal.aborted) return;
+      const started = now();
       const result = await PointWeather.load({ ...place, start, end, source: wn ? 'wn' : 'main', signal });
       if (signal.aborted) return;
+      if (now() !== started && end > started && start < now()) {
+        // O modelo consultado antes da virada não descreve o passado.
+        if (follow) t = now();
+        cancelRequest();
+        return request(start, end, true, owner);
+      }
       const loaded = Date.now();
       if (result.some(r => r.t === t && r.origin)) PointRecent.record(place);
       if (!wn) PointCache.save(place, result, loaded);
-      for (const row of result) rows.set(row.t, { ...row, loaded });
+      for (const row of result) {
+        const prior = rows.get(row.t);
+        // Uma falha parcial não substitui a última previsão disponível nem
+        // renova sua idade. A próxima consulta deve tentar recuperar a lacuna.
+        if (row.issue && prior?.origin)
+          rows.set(row.t, { ...prior, issue: row.issue });
+        else rows.set(row.t, { ...row, loaded });
+      }
       while (rows.size > 1700) rows.delete(rows.keys().next().value);
       if (start < now() && end > now() - 30 * DAY) {
-        readObservations(result.find((p) => finite(p.elevation))?.elevation, signal);
+        readObservations(result.find((p) => finite(p.elevation))?.elevation);
       }
     } catch (e) {
       if (!signal.aborted) {
         problem =
           e instanceof AppError ? e.message : 'Não foi possível consultar o tempo. Confira a conexão.';
-        if (start < now() && end > now() - 30 * DAY) readObservations(undefined, signal);
+        if (start < now() && end > now() - 30 * DAY) readObservations();
       }
     } finally {
       if (!signal.aborted) {
@@ -303,30 +330,32 @@ async function request(start, end, force = false) {
 function jump(target, auto = false) {
   if (!auto) stop();
   if (layer === 'radar') setLayer(showSurface ? mode : 'off');
-  if (target < Date.UTC(1940, 0, 1) || target >= maxTime()) {
+  if (target < Date.UTC(1940, 0, 1) || target > lastSlot()) {
     stop();
-    if (target >= maxTime()) climate(clock.date(target).slice(0, 7));
+    if (target > lastSlot()) climate(clock.date(target).slice(0, 7));
     else notify('Arquivo disponível a partir de 1940.');
+    return;
+  }
+  if (auto && !freshRow(rows.get(target))) {
+    stop();
+    notify('Para continuar, abra o próximo dia.');
     return;
   }
   follow = target === now() && !auto;
   t = target;
-  if (
-    (!rows.has(t) || Date.now() - rows.get(t).loaded > 30 * 60000) &&
-    !(task && t >= task.start && t < task.end)
-  ) {
-    if (auto) {
-      stop();
-      notify('Para continuar, abra o próximo dia.');
-      return;
-    }
+  if (task && (t < task.start || t >= task.end)) cancelRequest();
+  problem = '';
+  if (!freshRow(rows.get(t)) && !task) {
     refreshWindow();
     return;
   }
   render();
 }
 function maxTime() {
-  return floor(Date.now() / DAY) * DAY + (wn ? 15 : 16) * DAY;
+  return PointWeather.limit(wn);
+}
+function lastSlot() {
+  return maxTime() - HOUR - (PointWeather.fields[mode][4] || 0);
 }
 function setMode(m) {
   stop();
@@ -349,16 +378,15 @@ function switchSource() {
     notify('Indicador indisponível no WeatherNext. Mostrando chuva.');
   }
   if (layer !== 'radar' && showSurface && gridModes.includes(mode)) layer = mode;
-  if (t >= maxTime()) {
-    t = now();
-    follow = true;
-    notify('Data fora da cobertura. Voltamos a agora.');
+  if (t > lastSlot()) {
+    t = lastSlot();
+    follow = false;
+    notify('Essa fonte tem um período mais curto. Mostrando a última hora da previsão.');
   }
   if (t < now()) notify('A troca muda apenas a previsão futura.');
   rows = forecastMaps[Number(wn)];
   problem = '';
-  pending?.abort();
-  task = null;
+  cancelRequest();
   refreshWindow();
   toTop();
 }
@@ -371,7 +399,7 @@ function interval(ts) {
 const slotTitle = () => (['rain', 'snow', 'gust', 'uv'].includes(mode) ? interval(t) : clock.hour(t, true));
 function riskText(r) {
   if ([95, 96, 99].includes(r.code)) return 'Possibilidade de trovoadas.';
-  if ([45, 48].includes(r.code)) return 'Possibilidade de neblina.';
+  if ([45, 48].includes(r.instantCode)) return 'Possibilidade de neblina.';
   if (r.snow > 0) return 'Previsão de neve. A precipitação inclui a neve em equivalente de água.';
   if (r.gust >= 45) return 'Rajadas previstas de ' + fp(r.gust, 'gust') + '.';
   if (finite(r.vis) && r.vis < 1) return 'Visibilidade prevista abaixo de 1 km.';
@@ -386,10 +414,10 @@ $('conditions').onclick = () => {
           const r = rows.get(time) || {};
           const tags = [];
           if ([95, 96, 99].includes(r.code)) tags.push('Trovoada');
-          if ([45, 48].includes(r.code)) tags.push('Neblina');
-          if (r.vis !== null && r.vis < 1) tags.push('Visibilidade abaixo de 1 km');
+          if ([45, 48].includes(r.instantCode)) tags.push('Neblina');
+          if (finite(r.vis) && r.vis < 1) tags.push('Visibilidade abaixo de 1 km');
           if (r.gust >= 45) tags.push('Rajadas fortes');
-          const condition = tags.join(' · ') || (finite(r.code) ? 'Sem indicação' : 'Sem código de tempo');
+          const condition = tags.join(' · ') || (finite(r.code) && finite(r.instantCode) ? 'Sem indicação' : 'Sem código de tempo');
           return (
             '<button class="option ' +
             (time === t ? 'active' : '') +
@@ -471,10 +499,10 @@ function render() {
       (task ? ' · Atualizando…' : age >= 30 ? ' · Pode estar desatualizada.' : '');
   }
   $('warning').hidden =
-    !problem && (!r.loaded || Date.now() - r.loaded < 30 * 60000) && (r.origin || !!task);
+    !problem && !r.issue && (!r.loaded || Date.now() - r.loaded < 30 * 60000) && (r.origin || !!task);
   $('retry').hidden = !!task;
   $('error').textContent =
-    problem || (!r.origin ? 'Sem cobertura nesta hora.' : 'Os dados têm mais de 30 minutos.');
+    problem || (r.issue ? r.issue + (r.origin ? ' Mostrando a consulta anterior.' : '') : '') || (!r.origin ? 'Sem cobertura nesta hora.' : 'Os dados têm mais de 30 minutos.');
   $('day').innerHTML =
     (date === today
       ? 'Hoje · ' + date.slice(8)
@@ -496,7 +524,8 @@ function render() {
   const rain = mode === 'rain',
     v = r[mode],
     band = r.ranges?.[mode];
-  const bandText = band ? num(band[0], 1) + ' a ' + num(band[1], 1) + ' ' + meta[mode][1] : '';
+  const bandValue = x => num(x, rain && x > 0 && x < .1 ? 2 : 1);
+  const bandText = band ? bandValue(band[0]) + ' a ' + bandValue(band[1]) + ' ' + meta[mode][1] : '';
   const median = r.medians?.[mode],
     ensemble = wn ? 'WeatherNext' : 'GFS';
   const hasBand = !past && !rain && band && finite(median) && median >= band[0] && median <= band[1];
@@ -1014,7 +1043,8 @@ $('key').onclick = () => {
     setLayer,
     (meta[layer]?.[1] === '°C' ? '<p>A escala considera vários dias em uma região de cerca de 100 km. Ampliar o mapa ou mudar a hora mantém as cores comparáveis. Nos extremos, confira o valor no marcador.</p>' : '') +
     (wn && t >= now() ? '<p>WeatherNext 3 experimental · Média via Open-Meteo. A grade original tem cerca de 5 km para temperatura, sensação, ponto de orvalho e umidade, e 10 km para os demais indicadores. O passado usa a estimativa principal.</p>' : '') +
-    '<p>As cores estimam o tempo entre pontos próximos. Use ▶ para animar de 24 horas atrás até 72 horas à frente.</p>' + info
+    '<p>As cores estimam o tempo entre pontos próximos. Você pode consultar as últimas 24 horas e os dias de previsão até ' +
+    clock.label(lastSlot()) + '. As últimas horas podem ter menos dados.</p>' + info
   );
 };
 $('movie').onclick = () => {
@@ -1133,7 +1163,7 @@ $('play').onclick = () => {
   const end = t + DAY;
   timer = setInterval(() => {
     const next = t + HOUR;
-    if (next >= maxTime() || !rows.has(next)) {
+    if (next > lastSlot() || !rows.has(next)) {
       stop();
       notify('Fim do período carregado. Escolha outro dia.');
       return;
@@ -1185,16 +1215,19 @@ plot.onkeydown = (e) => {
 };
 function openDay(date) {
   rolling = false;
-  const options = clock.hours(date);
+  const options = clock.hours(date).filter(ts => ts >= Date.UTC(1940,0,1) && ts <= lastSlot());
   if (!options.length) {
-    notify('Data indisponível neste fuso.');
+    if (date > clock.date(lastSlot())) climate(date.slice(0, 7));
+    else notify('Data indisponível neste fuso.');
     return;
   }
-  if (options[0] >= maxTime()) {
-    climate(date.slice(0, 7));
-    return;
-  }
-  jump(options.find((x) => clock.hour(x) === clock.hour(t)) ?? options[floor(options.length / 2)]);
+  const hour = clock.hour(t);
+  const same = options.find(x => clock.hour(x) === hour);
+  // No último dia local, o fim UTC pode cortar a hora habitual da consulta.
+  const distance = ts => Math.abs(parseInt(clock.hour(ts)) - parseInt(hour));
+  const selected = same ?? options.reduce((a,b) => distance(b) < distance(a) ? b : a);
+  jump(selected);
+  if (selected !== same) notify('Mostrando a hora disponível mais próxima nesta data.');
 }
 function climate(initial) {
   modal('Histórico e clima', '');
@@ -1212,10 +1245,9 @@ function climate(initial) {
 }
 $('archive').onclick = () => climate();
 $('day').onclick = () => {
-  const today = clock.date(now()),
-    days = Array.from({ length: 17 }, (_, i) => PointTime.add(today, i - 2)).filter(
-      (d) => clock.hours(d)[0] < maxTime()
-    );
+  const today = clock.date(now()), last = clock.date(lastSlot()), days = [];
+  for (let d = PointTime.add(today, -2); d <= last; d = PointTime.add(d, 1))
+    if (clock.hours(d).length) days.push(d);
   const short = (d) =>
     new Date(d + 'T12:00Z')
       .toLocaleDateString('pt-BR', { timeZone: 'UTC', weekday: 'short' })
@@ -1258,23 +1290,42 @@ $('day').onclick = () => {
     );
   $('long').onclick = () => climate();
 };
-$('table').onclick = () => {
+$('table').onclick = async () => {
   const rain = mode === 'rain';
+  const slots = times.slice();
+  const selected = t;
+  const title = meta[mode][0] + ' · ' + clock.label(selected);
+  // Se a pessoa abriu a tabela enquanto a data carregava, a primeira
+  // renderização com lacunas não deve ficar congelada na tela.
+  if (task && task.start <= selected && task.end > selected) {
+    modal(title, '<p>Buscando os horários do dia…</p>');
+    const owner = dialogController;
+    await task.promise;
+    if (owner.signal.aborted) return;
+  }
+  const issue = problem || slots.map(ts => rows.get(ts)?.issue).find(Boolean);
+  const source = slots.every(ts => ts < now()) ? 'Estimativa passada' : wn ? 'WeatherNext 3' : 'Previsão principal';
   modal(
-    meta[mode][0] + ' · ' + clock.label(t),
-    '<p class="meta">Horário local do ponto. Escolha uma hora para ver no mapa.</p>' +
-      times
+    title,
+    (issue ? '<p class="week-warning">' + escapeHTML(issue) + ' Feche a tabela e toque em Atualizar.</p>' : '') +
+    '<p class="meta">' + source + ' · Hora local. Toque em uma hora para ver no mapa.</p>' +
+      (rain && slots.some(ts => ts >= now()) ? '<p class="meta">Mesmo com 0,0 mm pode chover. ' +
+        (wn ? 'A faixa estima a chance de pelo menos 0,2 mm em uma hora.' :
+          'A chance considera mais de 0,1 mm em uma hora.') + '</p>' : '') +
+      slots
         .map((time) => {
           const r = rows.get(time),
             past = time < now();
           return (
             '<button class="option ' +
-            (time === t ? 'active' : '') +
-            '"><span>' +
-            (clock.date(time) !== clock.date(t) ? clock.label(time) + ' · ' : '') +
+            (time === selected ? 'active' : '') +
+            '"' + (time > lastSlot() ? ' disabled' : '') + '><span>' +
+            (clock.date(time) !== clock.date(selected) ? clock.label(time) + ' · ' : '') +
             (rain ? interval(time) : clock.hour(time, true)) +
             '<small>' +
-            (past ? 'Estimativa passada' : rain ? 'Chance de chover ' + chance(r) : 'Previsão') +
+            (time > lastSlot() ? 'Fora do período da previsão' : !r?.origin ? 'Sem dados' :
+              past ? 'Estimativa passada' : rain ? chance(r) === '—' ? 'Chance indisponível' :
+              'Chance de chover ' + chance(r) : 'Previsão') +
             '</small></span><span>' +
             fp(r?.[mode], mode) +
             '</span></button>'
@@ -1287,30 +1338,63 @@ $('table').onclick = () => {
     .forEach(
       (b, i) =>
         (b.onclick = () => {
-          const time = times[i];
+          const time = slots[i];
+          if (time > lastSlot()) return;
           closeModal();
           jump(time);
           toTop();
         })
     );
 };
-$('week').onclick = async () => {
-  const start = clock.date(Math.min(t, maxTime() - 7 * DAY - HOUR)),
+$('week').onclick = () => openWeek();
+async function openWeek(force = false) {
+  const lastStart = PointTime.add(clock.date(lastSlot()), -6);
+  const start = clock.date(t) < lastStart ? clock.date(t) : lastStart,
     days = Array.from({ length: 7 }, (_, i) => clock.hours(PointTime.add(start, i)));
   const flat = days.flat();
   if (!flat.length) return;
   modal(meta[mode][0] + ' em sete dias', '<p>Buscando os horários da semana…</p>');
   const controller = dialogController;
-  await request(flat[0], flat.at(-1) + HOUR);
+  await request(max(flat[0], Date.UTC(1940,0,1)), min(flat.at(-1) + HOUR, maxTime()), force, controller.signal);
   if (controller.signal.aborted) return;
-  const values = flat.map((x) => rows.get(x)?.[mode]).filter(finite);
-  if (!values.length) {
-    $('content').textContent = 'Sem dados para esses dias.';
+  const issue = problem || flat.map(ts => rows.get(ts)?.issue).find(Boolean);
+  const warning = issue ? '<div class="week-warning" role="status">' + escapeHTML(issue) +
+    ' Alguns horários podem estar desatualizados ou sem dados.<button class="link" id="retry-week">Tentar de novo</button></div>' : '';
+  function connect() {
+    if ($('retry-week')) $('retry-week').onclick = () => openWeek(true);
+    $('content').querySelectorAll('.heat').forEach(b => {
+      b.onclick = e => {
+        const time = Number(e.target.dataset.time);
+        closeModal();
+        rolling = false;
+        if (finite(time) && time <= lastSlot() && time >= Date.UTC(1940,0,1)) jump(time);
+        else openDay(clock.date(Number(b.dataset.day)));
+        toTop();
+      };
+    });
+  }
+  if (mode === 'rain') {
+    const draw = choice => {
+      $('content').innerHTML = warning + PointWeek.rain(days, rows, clock, now(), wn, t, choice);
+      for (const k of ['chance','volume']) {
+        const button = $('week-' + k);
+        if (button) button.onclick = () => draw(k);
+      }
+      if (choice) $('week-' + choice)?.focus({preventScroll:true});
+      connect();
+    };
+    draw();
     return;
   }
-  const low = mode === 'rain' ? 0 : min(...values),
+  const values = flat.map((x) => rows.get(x)?.[mode]).filter(finite);
+  if (!values.length) {
+    $('content').innerHTML = warning + '<p>Sem dados para esses dias.</p>';
+    connect();
+    return;
+  }
+  const low = min(...values),
     high = max(...values);
-  $('content').innerHTML =
+  $('content').innerHTML = warning +
     '<p>Escolha um dia e uma hora. As cores mais escuras indicam valores maiores de ' +
     meta[mode][0].toLowerCase() +
     '.</p>' +
@@ -1352,20 +1436,8 @@ $('week').onclick = async () => {
     ' a ' +
     fp(high, mode) +
     '. Cinza indica o passado estimado, azul a previsão e listras as lacunas. Abra o dia para conferir a incerteza.</p>';
-  $('content')
-    .querySelectorAll('.heat')
-    .forEach(
-      (b) =>
-        (b.onclick = (e) => {
-          const time = Number(e.target.dataset.time);
-          closeModal();
-          rolling = false;
-          if (finite(time)) jump(time);
-          else openDay(clock.date(Number(b.dataset.day)));
-          toTop();
-        })
-    );
-};
+  connect();
+}
 $('how').onclick = () =>
   modal(
     'Como ler o gráfico?',
@@ -1457,14 +1529,15 @@ function tick() {
     changed = follow && t !== time;
   if (changed) t = time;
   for (const [ts, row] of forecastMaps[0]) {
-    if (row.fromCache && (Date.now() - row.loaded >= PointCache.lifetime ||
-        (ts >= PointTime.today(row.loaded) && ts < time))) forecastMaps[0].delete(ts);
+    if ((row.fromCache && Date.now() - row.loaded >= PointCache.lifetime) ||
+        (ts >= PointTime.today(row.loaded) && ts < time)) forecastMaps[0].delete(ts);
   }
   // Uma previsão experimental vencida nunca aparece como passado observado.
   for (const [ts, row] of forecastMaps[1]) {
     if (ts < time && row.origin === 'WeatherNext 3') forecastMaps[1].delete(ts);
   }
-  if (!task && !problem && (changed || !rows.has(t) || Date.now() - rows.get(t).loaded > 30 * 60000))
+  const expired = !rows.has(t) || Date.now() - rows.get(t).loaded >= 30 * 60000;
+  if (!task && (changed || (!problem && expired)))
     refreshWindow(true);
   else render();
 }
@@ -1488,7 +1561,7 @@ setInterval(tick, 60000);
 window.addEventListener('resize', () => render());
 window.addEventListener('online', () => {
   layers?.retry();
-  if (problem) refreshWindow(true);
+  if (problem || rows.get(t)?.issue) refreshWindow(true);
 });
 const [coordinates, passage] = location.hash.slice(1).split('@');
 const selected = parseCoords(coordinates);

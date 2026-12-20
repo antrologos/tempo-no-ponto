@@ -59,7 +59,7 @@ const PointClimate = (() => {
     return {
       covered: rain.length,
       wet: rain.filter((x) => x >= 1).length,
-      total: rain.length === rows.length ? rain.reduce((a, b) => a + b, 0) : null,
+      total: rain.length && rain.length === rows.length ? rain.reduce((a, b) => a + b, 0) : null,
       low: mean(rows.map((x) => x.low).filter(Number.isFinite)),
       high: mean(rows.map((x) => x.high).filter(Number.isFinite))
     };

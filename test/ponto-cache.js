@@ -24,7 +24,7 @@ const forecast = (h,extra={}) => ({
   medians:{temp:25,rain:0.2,wind:null},station:'XYZ', ...extra
 });
 const rows = [
-  forecast(-1), forecast(0), forecast(1,{rain:null,chance:null,temp:null,ranges:{},medians:{}}),
+  forecast(-1), forecast(0,{instantCode:45}), forecast(1,{rain:null,chance:null,temp:null,ranges:{},medians:{}}),
   forecast(2,{rain:4,ranges:{temp:[30,20],rain:[1,4]},medians:{temp:22,rain:5}}),
   forecast(3,{origin:null}), forecast(6)
 ];
@@ -61,6 +61,13 @@ assert.equal(current.medians.temp,25);
 assert.equal(current.ranges.wind,null);
 assert.equal(current.fromCache,true);
 assert.equal(current.loaded,at);
+assert.equal(current.instantCode,45);
+const previous = JSON.parse(store.get(storageKey));
+for (const row of previous[0].hours) row.pop();
+store.set(storageKey, JSON.stringify(previous));
+assert.equal(read()[1].instantCode,null);
+assert.equal(read()[1].chance,33);
+save();
 assert.equal(gap.rain,null);
 assert.equal(gap.chance,null);
 assert.equal(gap.temp,null);

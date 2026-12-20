@@ -31,16 +31,18 @@ const PointCache = (() => {
   // Gravar apenas números. Um null é uma lacuna mesmo quando há vizinhos válidos.
   function pack(row){
     return [row.t,...fields.map(k => row[k]),...bands.flatMap(k =>
-      [row.ranges?.[k]?.[0],row.medians?.[k],row.ranges?.[k]?.[1]])];
+      [row.ranges?.[k]?.[0],row.medians?.[k],row.ranges?.[k]?.[1]]),row.instantCode];
   }
   function unpack(data,at){
-    if(!Array.isArray(data) || data.length !== 1+fields.length+3*bands.length ||
+    const oldLength = 1+fields.length+3*bands.length;
+    if(!Array.isArray(data) || ![oldLength,oldLength+1].includes(data.length) ||
        !Number.isSafeInteger(data[0]) || data[0] % HOUR !== 0 || Math.abs(data[0]-at) > 5*DAY ||
        data.some(x => x !== null && !finite(x))) return;
     // Uma previsão guardada que já venceu não se torna histórico observado.
     if(data[0] >= Math.floor(at/HOUR)*HOUR && data[0] < Math.floor(Date.now()/HOUR)*HOUR) return;
     const row = {t:data[0],loaded:at,fromCache:true,origin:'Open-Meteo',prob:null,ranges:{},medians:{}};
     fields.forEach((field,i) => row[field] = data[1+i]);
+    row.instantCode = data[oldLength] ?? null;
     if(row.t < Math.floor(Date.now()/HOUR)*HOUR) row.chance = null;
     bands.forEach((field,i) => {
       const j = 1+fields.length+i*3;
