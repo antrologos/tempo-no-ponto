@@ -2022,8 +2022,36 @@ const RainGuide = {
     if (mm < 15) return 'Chuva forte';
     return 'Chuva muito forte';
   },
-  explanation: 'A chance (%) diz se pode chover. Os milímetros (mm) medem a água acumulada. Cada 1 mm equivale a 1 litro por metro quadrado. Na escala do app para uma hora, 1 mm é chuva fraca, 3 mm é moderada, 8 mm é forte e 15 mm ou mais é muito forte. Uma pancada breve pode ser mais intensa que a média da hora.'
+  hasSnow({snow, code}) {
+    // O modelo pode indicar neve mesmo sem publicar a altura em centímetros.
+    return snow > 0 || [71, 73, 75, 77, 85, 86].includes(code);
+  },
+  // Os três campos descrevem o mesmo intervalo, datado pelo fim da hora.
+  // A indicação de uma pancada não mede a quantidade acumulada.
+  assess(row) {
+    const {rain, code} = row;
+    const intense = Number.isFinite(rain) && rain >= 6;
+    if ([56, 57, 66, 67].includes(code))
+      return {source:'ice', warning:code === 67 ? 'Chuva congelante forte' : 'Precipitação congelante'};
+    if (RainGuide.hasSnow(row)) return {source:'snow', warning:intense ? 'Precipitação intensa' : ''};
+    if (code === 82) return {source:'code', warning:'Pancadas muito fortes'};
+    if (intense) return {source:'volume', warning:RainGuide.label(rain)};
+    if (code === 65) return {source:'code', warning:'Chuva forte'};
+    return {source:null, warning:''};
+  },
+  warning(row) {
+    return RainGuide.assess(row).warning;
+  },
+  heavyRain(row) {
+    const {source} = RainGuide.assess(row);
+    return source === 'volume' || source === 'code';
+  },
+  explanation: 'A chance (%) diz se pode chover. Os milímetros (mm) medem a água acumulada. Cada 1 mm equivale a 1 litro por metro quadrado. Na escala do app para uma hora, 1 mm é chuva fraca, 3 mm é moderada, 8 mm é forte e 15 mm ou mais é muito forte.',
+  burst: 'Uma pancada forte pode durar poucos minutos e acumular pouca água na hora inteira.'
 };
+
+// O laboratório pode reproduzir a mesma decisão em Node, sem a interface.
+if (typeof module !== 'undefined' && module.exports) module.exports = RainGuide;
 
 /* Consulta pessoal e temporária. O resumo horário contém cinco percentis,
    sem o número de cenários que ultrapassam cada limiar de precipitação. */
@@ -4663,28 +4691,22 @@ function slotTitle(ts = t) {
 function available(r, past) {
   return !!r?.origin && (finite(r[mode]) || (mode === 'rain' && !past && chance(r) !== '—'));
 }
-function rainIntensity(r) {
-  // O volume pode incluir neve. Evitar anunciá-la como chuva líquida.
-  if (r.snow > 0 && r.rain >= 6) return 'Precipitação intensa';
-  if (r.code === 67) return 'Chuva congelante forte';
-  if (r.code === 66 || r.code === 56 || r.code === 57) return 'Precipitação congelante';
-  if (r.rain >= 6) return RainGuide.label(r.rain);
-  if (r.code === 82) return 'Pancadas muito fortes';
-  if (r.code === 65) return 'Chuva forte';
-  return '';
+const frozen = source => source === 'snow' || source === 'ice';
+const chanceLabel = source => frozen(source) ? 'Chance de precipitação' : 'Chance de chover';
+function rainNotice({source, warning}) {
+  return source === 'code' ? warning + ' segundo o modelo' : warning;
 }
-function risks(r) {
+function risks(r, intensity = rainNotice(RainGuide.assess(r))) {
   const tags = [];
   if (r.code === 97) tags.push('Trovoada forte');
   else if ([96,99].includes(r.code)) tags.push('Trovoada com granizo');
   else if (r.code === 95) tags.push('Trovoada');
-  const intensity = rainIntensity(r);
   if (intensity) tags.push(intensity);
   if (r.wind >= 45) tags.push('Vento de ' + fp(r.wind, 'wind'));
   if (r.gust >= 45) tags.push('Rajadas de ' + fp(r.gust, 'gust'));
   if ([45,48].includes(r.instantCode)) tags.push('Neblina');
   if (finite(r.vis) && r.vis < 1) tags.push('Visibilidade abaixo de 1 km');
-  if (r.snow > 0) tags.push('Neve');
+  if (RainGuide.hasSnow(r)) tags.push('Neve');
   return tags;
 }
 function rainInfo() {
@@ -4700,7 +4722,10 @@ function rainInfo() {
     return;
   }
   const [main, experimental] = pair, both = pair.every(hasRain);
-  $('rain-info-label').textContent = both ? 'Comparar a chuva nesta hora' : 'Pode chover forte nesta hora?';
+  const {source} = RainGuide.assess(current);
+  $('rain-info-label').textContent = frozen(source)
+    ? both ? 'Comparar a precipitação' : 'Pode acumular 6 mm nesta hora?'
+    : both ? 'Comparar a chuva nesta hora' : 'Pode chover forte nesta hora?';
   const sourceRow = (name, r) => '<tr><th scope="row">' + name + '</th><td>' + escapeHTML(chance(r)) +
     '</td><td>' + fp(r.rain, 'rain') + '</td></tr>';
   const summary = both ? '<table><caption>' + interval(t) + ' · hora local</caption>' +
@@ -4708,13 +4733,13 @@ function rainInfo() {
     sourceRow('Principal', main) + sourceRow('WeatherNext 3', experimental) + '</tbody></table>' +
     '<p class="meta">A principal indica a chance de mais de 0,1 mm. O WeatherNext 3 estima uma faixa para 0,2 mm ou mais e mostra o volume médio.' +
     (pair.some(r => !finite(r.rain) || chance(r) === '—') ? ' O traço indica falta de dados.' : '') +
-    (main.chance === 0 ? ' Mesmo com 0%, ainda pode chover no local.' : '') + '</p>' : '';
+    (main.chance === 0 && !frozen(source) ? ' Mesmo com 0%, ainda pode chover no local.' : '') + '</p>' : '';
   const info = [];
   if (!wn || both) {
     const n = main.heavyCount;
     info.push(Number.isInteger(n)
       ? '<b>GFS</b> · ' + n + ' de ' + PointWeather.memberCount + ' cenários com 6 mm ou mais.' +
-        (n === 0 ? ' Mesmo assim, uma pancada forte pode ocorrer.' : ' Essa contagem serve de comparação com a previsão principal.')
+        (n === 0 && !frozen(source) ? ' Mesmo assim, uma pancada forte pode ocorrer.' : ' Essa contagem serve de comparação com a previsão principal.')
       : '<b>GFS</b> · Sem o conjunto completo de cenários para conferir a intensidade.');
   }
   if (wn || both) {
@@ -4723,7 +4748,9 @@ function rainInfo() {
       'Chance estimada de <span>' + range.join('–') + '%</span> de atingir 6 mm ou mais.' :
       'Sem faixa de chance para esse volume.'));
   }
-  body.innerHTML = summary + '<p><b>Chuva forte</b> · A partir de 6 mm em uma hora na escala do app.</p>' +
+  body.innerHTML = summary + '<p><b>Acumulado de 6 mm ou mais</b> · ' +
+    (frozen(source) ? 'O total inclui a precipitação em equivalente de água.' : 'Limite de chuva forte na escala de uma hora do app.') +
+    (source === 'code' ? ' O modelo também pode indicar uma pancada forte abaixo desse total.' : '') + '</p>' +
     info.map(line => '<p>' + line + '</p>').join('');
 }
 $('conditions').onclick = async () => {
@@ -4783,12 +4810,20 @@ $('conditions').onclick = async () => {
 function description(r, past) {
   if (!r?.origin) return task ? 'Consultando o tempo…' : 'Sem dados para esta hora.';
   if (!past) {
-    const tags = risks(r);
+    const {source, warning} = RainGuide.assess(r);
+    const tags = risks(r, warning);
     if (tags.length) {
       const list = tags.map(tag => tag[0].toLowerCase() + tag.slice(1));
       const last = list.pop();
-      return 'Pode haver ' + (list.length ? list.join(', ') + ' e ' : '') + last + '.' +
-        (r.snow > 0 && mode === 'rain' ? ' A precipitação inclui a neve em equivalente de água.' : '');
+      const conditions = (list.length ? list.join(', ') + ' e ' : '') + last + '.';
+      if (source === 'code') {
+        const amount = !finite(r.rain) ? 'O volume da hora está indisponível.' :
+          r.rain > 0 && r.rain < .1 ? 'O total previsto para a hora é inferior a 0,1 mm.' :
+          'O total previsto é de ' + fp(r.rain, 'rain') + ' em uma hora.';
+        return 'O modelo indica ' + conditions + ' ' + amount;
+      }
+      return 'Pode haver ' + conditions +
+        (RainGuide.hasSnow(r) && mode === 'rain' ? ' A precipitação inclui a neve em equivalente de água.' : '');
     }
   }
   if (!available(r, past)) return 'Sem dados de ' + meta[mode][0].toLowerCase() + ' para esta hora.';
@@ -4872,22 +4907,24 @@ function render() {
     ensemble = wn ? 'WeatherNext' : 'GFS';
   const hasBand = !past && !rain && band && finite(median) && median >= band[0] && median <= band[1];
   const value = fp(v, mode);
+  const signal = rain && RainGuide.assess(r).source;
   const zeroRisk = rain && v === 0 && !past && ((wn ? r.prob?.[1] : r.chance) ?? 0) > 0;
   const label =
     rain && finite(v)
       ? zeroRisk || (past && v === 0)
         ? 'Volume zero'
-        : r.snow > 0
+        : frozen(signal)
           ? 'Equivalente em água'
           : RainGuide.label(v)
       : meta[mode][0];
-  const volumeLabel = wn ? 'Volume médio na hora' : 'Quantidade na hora';
+  const volumeLabel = wn ? 'Volume médio na hora' : 'Acumulado na hora';
+  const qualitative = signal === 'code' || signal === 'ice';
   $('metrics').innerHTML =
     rain && !past
-      ? metric(escapeHTML(chance(r)), chance(r) === '—' ? 'Chance indisponível' : 'Chance de chover') +
+      ? metric(escapeHTML(chance(r)), chance(r) === '—' ? 'Chance indisponível' : chanceLabel(signal)) +
         metric(
           value,
-          volumeLabel + (v === 0 ? '' : ' · ' + (finite(v) ? label.toLowerCase() : 'sem dados'))
+          volumeLabel + (!finite(v) ? ' · sem dados' : v === 0 || qualitative ? '' : ' · ' + label.toLowerCase())
         )
       : metric(value, past ? 'Estimativa para a área · ' + label :
           hasBand ? (wn ? 'Média WeatherNext' : 'Previsão principal') : label) +
@@ -4906,7 +4943,12 @@ function render() {
   } else if (rain) {
     if (!available(r, past)) {
       if (!task) detail.push('Faltam a chance e a quantidade de chuva para esta hora.');
-    } else if (!finite(v)) detail.push('Sem volume para estimar a intensidade da chuva.');
+    } else if (!finite(v)) detail.push('O volume da hora está indisponível.');
+    else if (signal === 'code') {
+      detail.push(v < 6 ? RainGuide.burst :
+        'O modelo descreve as pancadas. Os milímetros indicam o total previsto na hora.');
+      if (chance(r) === '—') detail.push('A chance de chuva está indisponível.');
+    } else if (frozen(signal)) detail.push('Os milímetros indicam o total de precipitação em equivalente de água.');
     else if (chance(r) === '—') detail.push('O volume previsto não indica a chance de chover.');
     else if (zeroRisk)
       detail.push(
@@ -4916,7 +4958,7 @@ function render() {
     else if (!wn && v >= .2 && finite(r.chance) && r.chance < 25)
       detail.push('As duas estimativas divergem. A porcentagem indica a chance de chover e o volume vem de outro cálculo.');
     else detail.push('A chance indica se pode chover. A barra mostra quanta água pode cair em uma hora.');
-    if (!wn && r.chance === 0) detail.push('Mesmo com 0% informado pela fonte, ainda pode chover no local.');
+    if (!wn && r.chance === 0 && !frozen(signal)) detail.push('Mesmo com 0% informado pela fonte, ainda pode chover no local.');
     if (wn && available(r, past))
       detail.push(
         'A faixa de chance é aproximada. O volume é a média de todos os cenários, inclusive os secos.'
@@ -5682,6 +5724,25 @@ $('day').onclick = () => {
     );
   $('long').onclick = () => climate();
 };
+function tableDetails(time, r) {
+  if (time > lastSlot()) return 'Fora do período da previsão';
+  if (!r?.origin) return 'Sem dados';
+  const past = time < now();
+  if (past || mode !== 'rain') return !available(r,past) ? 'Sem dados' :
+    past ? 'Estimativa passada' : 'Previsão';
+  const assessment = RainGuide.assess(r);
+  const notice = rainNotice(assessment);
+  const parts = [];
+  if (!available(r,past)) parts.push(notice || RainGuide.hasSnow(r) ? 'Chance e volume indisponíveis' : 'Sem dados');
+  else {
+    const probability = chance(r);
+    parts.push(probability === '—' ? 'Chance indisponível' : chanceLabel(assessment.source) + ' ' + escapeHTML(probability));
+    if (!finite(r.rain)) parts.push('Volume indisponível');
+  }
+  if (notice) parts.push(notice);
+  if (RainGuide.hasSnow(r)) parts.push('Neve');
+  return parts.join(' · ');
+}
 $('table').onclick = async () => {
   const rain = mode === 'rain';
   const title = () => meta[mode][0] + ' · ' + clock.label(t);
@@ -5706,8 +5767,7 @@ $('table').onclick = async () => {
           'A chance considera mais de 0,1 mm em uma hora.') + '</p>' : '') +
       slots
         .map((time) => {
-          const r = rows.get(time),
-            past = time < now();
+          const r = rows.get(time);
           return (
             '<button class="option ' +
             (time === selected ? 'active' : '') +
@@ -5715,10 +5775,7 @@ $('table').onclick = async () => {
             (clock.date(time) !== clock.date(selected) ? clock.label(time) + ' · ' : '') +
             slotTitle(time) +
             '<small>' +
-            (time > lastSlot() ? 'Fora do período da previsão' : !available(r,past) ? 'Sem dados' :
-              past ? 'Estimativa passada' : rain ? chance(r) === '—' ? 'Chance indisponível' :
-              'Chance de chover ' + escapeHTML(chance(r)) + (finite(r.rain) ? '' : ' · Volume indisponível') : 'Previsão') +
-            (rain && !past && r?.origin && rainIntensity(r) ? ' · ' + rainIntensity(r) : '') +
+            tableDetails(time, r) +
             '</small></span><span>' +
             fp(r?.[mode], mode) +
             '</span></button>'
@@ -5852,7 +5909,9 @@ $('how').onclick = () =>
       ? '<p><b>Vai chover?</b> Veja a chance em porcentagem no gráfico de cima. 70% indica que é provável chover. Essa porcentagem não mede a força nem a duração da chuva.</p>' +
         '<p><b>Quanto pode cair?</b> Veja a altura das barras embaixo. ' +
         RainGuide.explanation +
-        '</p><p>É possível ter 80% de chance com apenas 1 mm de água. Uma chuva provável pode ser fraca.</p>' +
+        '</p>' + (wn ? '' : '<p><b>Chuva forte com poucos milímetros?</b> ' + RainGuide.burst +
+          ' O aviso pode vir da descrição do tempo pelo modelo, mesmo com menos de 6 mm previstos.</p>') +
+        '<p>É possível ter 80% de chance com apenas 1 mm de água. Uma chuva provável pode ser fraca.</p>' +
         '<p>' +
         (wn
           ? 'No WeatherNext 3 a faixa de chance se refere a pelo menos 0,2 mm na hora. A média inclui cenários secos.'

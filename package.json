@@ -1,6 +1,6 @@
 {
   "name": "tempo-no-ponto",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "license": "MIT",
   "description": "Previsão do tempo e histórico de um ponto no mapa.",
