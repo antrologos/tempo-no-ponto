@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#f0f4f7" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Instalar o Tempo no Ponto</title>
+    <link rel="manifest" href="instalar.webmanifest" />
+    <link rel="icon" href="icon-192.png" />
+    <link rel="apple-touch-icon" href="icon-192.png" />
+    <style>
+      * { box-sizing: border-box }
+      [hidden] { display: none !important }
+      body {
+        margin: 0; color: #151f2b; background: #f0f4f7; font: 16px/1.45 system-ui, sans-serif;
+        min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 16px 10px;
+      }
+      main {
+        width: min(100%, 420px); min-width: 0; background: white; padding: clamp(18px, 5vw, 28px);
+        border-radius: 24px; box-shadow: 0 8px 32px #14233710;
+      }
+      header { display: flex; align-items: center; gap: 14px }
+      h1 { font-size: clamp(20px, 5.8vw, 24px); letter-spacing: -.6px; margin: 0 }
+      header span { font-size: 14px; color: #526173 }
+      img { border-radius: 15px }
+      p { margin: 16px 0 }
+      button, a {
+        font: inherit; font-weight: 660; cursor: pointer; text-align: center; display: block;
+        width: 100%; min-height: 46px; border-radius: 13px; padding: 12px; border: 0;
+        text-decoration: none; color: #11459c; background: #f0f4f7; margin-top: 10px;
+      }
+      .primary { background: #f5c211; color: #151f2b }
+      a#open-app { background: transparent; text-decoration: underline; text-underline-offset: 3px }
+      :focus-visible { outline: 3px solid #195ccb; outline-offset: 2px }
+      #install-link { user-select: all; -webkit-user-select: all; color: #526173; overflow-wrap: anywhere; font-size: 15px }
+      #status { color: #11459c; font-size: 15px; font-weight: 600 }
+      #status:empty { display: none }
+      .install-steps { padding-left: 22px }
+      li { margin-bottom: 9px }
+      li::marker { color: #11459c; font-weight: 700 }
+      #copy-status { color: #11459c; font-weight: 550; font-size: 15px }
+      #copy-status:empty { display:none }
+      #install-link { border-top: 1px solid #dce3e9; padding-top: 12px }
+      #open-app { font-size:15px }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="icon-192.png" width="54" height="54" alt="" />
+        <div><span>Instalar aplicativo</span><h1>Tempo no Ponto</h1></div>
+      </header>
+      <div id="actions">
+        <p>Abra esta página em uma guia do Chrome. No menu ⋮ escolha Adicionar à tela inicial e depois Instalar.</p>
+      </div>
+      <p id="status" role="status"></p>
+      <a id="open-app" href="./">Usar sem instalar</a>
+    </main>
+    <script>
+      /* A janela do WebAPK antigo pode capturar qualquer link dentro do projeto,
+   inclusive um intent dirigido ao próprio Chrome. Não navegar para o mapa
+   para instalar. A página de instalação e seu manifesto não estão na lista
+   de URLs interceptadas pelo antigo cache do Ponto. */
+const PointInstall = (() => {
+  const standalone = matchMedia('(display-mode: standalone)');
+  const android = navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent);
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const icon = new URLSearchParams(location.search).get('app') === 'ponto';
+  const link = new URL(android ? 'android.html' : 'instalar.html', location.href).href;
+  const browser = ios ? 'Safari' : android ? 'Chrome' : 'Chrome ou o Edge';
+  const byId = id => document.getElementById(id);
+  let offered, installed = false, onChange = () => {};
+  function isApp(){
+    return installed || navigator.standalone === true || (standalone.matches && (!android || icon));
+  }
+  function update(confirmed = false){
+    const go = byId('install-now');
+    if(go) {
+      go.hidden = !offered || installed;
+      byId('manual-install').hidden = !!offered || (installed && !byId('dialog'));
+    }
+    onChange(confirmed === true);
+  }
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    offered = event;
+    update();
+  });
+  window.addEventListener('appinstalled', () => {
+    installed = true;
+    offered = null;
+    update(true);
+  });
+  standalone.addEventListener?.('change', update);
+
+  // O convite nativo é de uso único e deve ser acionado pelo próprio toque.
+  async function prompt(){
+    const event = offered;
+    offered = null;
+    update();
+    try {
+      const result = await event.prompt();
+      return (result || await event.userChoice)?.outcome;
+    } catch { return 'failed'; }
+  }
+  function render(container, action){
+    const embedded = android && (standalone.matches || /; wv\)/i.test(navigator.userAgent));
+    const steps = ios
+      ? 'No <b>Safari</b>, toque em <b>Compartilhar</b> e depois em <b>Adicionar à Tela de Início</b>.'
+      : android
+        ? 'No menu <b>⋮ do Chrome</b>, escolha <b>Adicionar à tela inicial</b> e depois <b>Instalar</b>. A opção também pode se chamar <b>Instalar aplicativo</b>.'
+        : 'No Chrome ou no Edge, procure a opção de instalar na barra de endereços ou no menu do navegador.';
+    const help = embedded
+      ? '<p>Para instalar o Tempo no Ponto, abra o endereço em uma nova guia do Chrome.</p>'
+      : '<p>' + steps + '</p>';
+    container.innerHTML =
+      '<button class="primary" id="install-now" hidden>Instalar agora</button>' +
+      '<div id="manual-install">' + help +
+      (embedded ? '' : '<p><b>Não vê a barra de endereços?</b> Siga estes passos.</p>') +
+      '<button id="copy-install" class="' + (embedded ? 'primary' : '') + '">Copiar link de instalação</button>' +
+      '<p id="copy-status" role="status"></p>' +
+      '<ol class="install-steps"><li>Abra o <b>' + browser + '</b>' +
+      (android || ios ? ' pelo ícone no celular.' : '.') + '</li>' +
+      '<li>Cole o link na barra de uma <b>nova guia</b> e toque em <b>Ir</b>.</li>' +
+      '<li>' + (embedded ? steps : 'Use a opção de instalar indicada acima.') + '</li></ol>' +
+      '<div id="install-link" tabindex="0"></div></div>';
+    const address = byId('install-link'), status = byId('copy-status'), copy = byId('copy-install');
+    address.textContent = link;
+    byId('install-now').onclick = action;
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(link);
+        copy.textContent = 'Link copiado ✓';
+        status.textContent = 'Agora abra o ' + browser + ' pelo ícone e cole o link em uma nova guia.';
+      } catch {
+        if(!address.isConnected) return;
+        copy.textContent = 'Copiar link de instalação';
+        address.focus();
+        window.getSelection()?.selectAllChildren(address);
+        status.textContent = 'Selecione o endereço abaixo e escolha Copiar.';
+      }
+    };
+    update();
+  }
+  return { render, prompt, isApp, canPrompt:() => !!offered,
+    listen(fn){ onChange = fn; update(); } };
+})();
+
+      const message = document.getElementById('status');
+      PointInstall.render(document.getElementById('actions'), async () => {
+        const choice = await PointInstall.prompt();
+        if (choice === 'dismissed') message.textContent = 'Instalação cancelada.';
+        if (choice === 'failed') message.textContent = 'Use o menu do navegador para instalar.';
+      });
+      PointInstall.listen(installed => {
+        if (installed) {
+          message.textContent = 'Instalação confirmada pelo navegador. Procure o ícone “No Ponto”.';
+          document.getElementById('open-app').textContent = 'Abrir o mapa';
+        } else if (PointInstall.canPrompt()) message.textContent = '';
+      });
+      if ('serviceWorker' in navigator)
+        navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' })
+          .catch(() => { message.textContent = 'Não foi possível preparar o modo offline.'; });
+    </script>
+  </body>
+</html>

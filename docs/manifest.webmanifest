@@ -1,0 +1,11 @@
+{
+ "id":"/tempo-no-ponto/","name":"Tempo no Ponto","short_name":"No Ponto","lang":"pt-BR",
+ "description":"Escolha um lugar no mapa e acompanhe a previsão e o histórico hora a hora.",
+ "display":"standalone","scope":"./","start_url":"./?app=ponto","background_color":"#ffffff","theme_color":"#151f2b",
+ "categories":["weather","travel"],
+ "icons":[
+  {"src":"icon-192.png","sizes":"192x192","type":"image/png"},
+  {"src":"icon-512.png","sizes":"512x512","type":"image/png"},
+  {"src":"maskable.png","sizes":"512x512","type":"image/png","purpose":"maskable"}
+ ]
+}

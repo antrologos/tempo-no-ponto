@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta
+      name="description"
+      content="Toque no mapa e descubra a chance e a quantidade de chuva, o tempo nas próximas horas e o histórico do lugar."
+    />
+    <meta name="theme-color" content="#151f2b" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Tempo no Ponto</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icon-192.png" />
+    <link rel="apple-touch-icon" href="icon-192.png" />
+    <link rel="stylesheet" href="maplibre-gl.css" />
+    <style>
+      /*__CSS__*/
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="icon-192.png" alt="" />Tempo no ponto</div>
+      <button id="install" hidden>Instalar</button>
+      <button class="example" id="intro">Menu ☰</button>
+    </header>
+    <main>
+      <section id="map" aria-label="Escolha o ponto no mapa">
+        <div id="base" aria-label="Toque para escolher. Use dois dedos para ampliar ou girar."></div>
+        <div id="maperror" role="status" hidden></div>
+        <div id="pin" hidden>
+          <div id="spot"></div>
+          <div id="bubble"></div>
+        </div>
+        <div id="searchbar" class="float">
+          <span data-icon="search"></span
+          ><input
+            id="search"
+            placeholder="Busque ou toque no mapa"
+            aria-label="Buscar nome ou coordenadas"
+            autocomplete="off"
+          /><button id="gps" aria-label="Usar GPS para ver minha localização" title="Usar minha localização">
+            <span data-icon="target"></span>GPS</button
+          ><button
+            id="saved"
+            aria-label="Pontos favoritos"
+            title="Pontos favoritos"
+            data-icon="bookmark"
+          ></button>
+          <div id="results" class="float" hidden></div>
+        </div>
+        <button class="float" id="key" aria-label="Camadas do mapa"></button>
+        <button class="float" id="center" aria-label="Voltar ao marcador" data-icon="pin"></button>
+      </section>
+      <section id="sheet" aria-label="Tempo ao longo do dia">
+        <article>
+          <div id="layerbox" hidden>
+            <p id="layertext" class="meta" role="status"></p>
+            <div id="radar" class="row" hidden>
+              <button id="movie" aria-label="Animar radar"></button
+              ><input type="range" id="frame" min="0" aria-label="Horário do radar" /><button id="endradar">
+                Sair
+              </button>
+            </div>
+          </div>
+          <p class="meta" id="gps-status" role="status" hidden></p>
+          <div class="heading">
+            <div id="loc" role="button" tabindex="0" aria-label="Centralizar no ponto">
+              <h2 id="place"></h2>
+              <span class="meta" id="gps-label" hidden></span>
+              <span class="meta" id="coords"></span>
+            </div>
+            <button id="heart" aria-label="Salvar este ponto" data-icon="bookmark"></button>
+          </div>
+          <p id="caption" aria-live="polite"></p>
+          <p id="cache-status" class="meta" role="status" hidden></p>
+          <div class="row" id="warning" hidden>
+            <span id="error"></span><button id="retry">Tentar de novo</button>
+          </div>
+          <div id="tabs" class="toolbar" aria-label="Indicadores"></div>
+          <div class="controls">
+            <button id="play" aria-label="Animar por hora"></button
+            ><button id="day" title="Escolher data"></button>
+            <div id="step">
+              <button id="prev" aria-label="Hora anterior" data-icon="prev"></button><span id="time"></span
+              ><button id="next" aria-label="Próxima hora" data-icon="next"></button>
+            </div>
+            <button id="now">Agora</button>
+          </div>
+          <div id="kicker"></div>
+          <div id="metrics"></div>
+          <div
+            id="plot"
+            role="slider"
+            aria-label="Hora local do gráfico"
+            tabindex="0"
+            aria-valuemin="0"
+            aria-valuemax="23"
+          >
+            <svg id="chart" aria-hidden="true"></svg>
+          </div>
+          <div class="legend" id="legend"></div>
+          <div id="observation" hidden></div>
+          <p class="note" id="explain"></p>
+          <div class="row">
+            <button id="how" class="link">Como ler o gráfico?</button
+            ><button class="link" id="week">7 dias</button><button id="table" class="link">Tabela</button>
+          </div>
+          <div id="switcher">
+            <div>
+              <small>Previsão exibida</small>
+              <div id="source"></div>
+            </div>
+            <button id="alt"></button>
+          </div>
+          <div class="row"><h3 id="other"></h3></div>
+          <div id="extras"></div>
+          <button id="conditions" class="link">Neblina, trovoadas e rajadas</button>
+          <div id="sun" class="row"></div>
+          <div class="row">
+            <button class="link" id="archive">Histórico e clima</button
+            ><button class="link" id="refresh">Atualizar</button>
+          </div>
+          <p class="meta" id="at"></p>
+          <p class="meta">
+            Previsão e arquivo por
+            <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>. Radar por
+            <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>.
+          </p>
+          <button class="link" id="origin">Fontes, precisão e privacidade</button>
+        </article>
+      </section>
+    </main>
+    <dialog id="dialog">
+      <div class="heading">
+        <h2 id="title"></h2>
+        <button id="close" aria-label="Fechar" data-icon="x"></button>
+      </div>
+      <div id="content"></div>
+    </dialog>
+    <div id="msg" hidden role="status"></div>
+    <script src="maplibre-gl.js"></script>
+    <script>
+      (() => {
+        'use strict';
+        /*__JS__*/
+      })();
+    </script>
+  </body>
+</html>
