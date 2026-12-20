@@ -53,6 +53,14 @@ const mock = q => {
       await p.locator('button.option').filter({hasText:'Lugares recentes'}).click();
     };
     await p.goto(url);
+    for (const pair of ['−22,953095; −43,1921552','−22,953095 −43,1921552','-22.953095,-43.1921552']) {
+      await p.fill('#search',pair);
+      assert.match(await p.innerText('#results'), /-22\.9531, -43\.1922/);
+    }
+    await p.fill('#search','−92,953095; −43,1921552');
+    assert.match(await p.innerText('#results'), /Confira a latitude/);
+    assert.equal(await p.locator('#results button').count(),0);
+    assert.equal(params.length,0,'coordenadas não devem ser encaminhadas ao geocodificador');
     await p.click('#gps');
     await p.waitForFunction(()=>document.querySelector('#place').textContent.includes('Minha localização'));
     const items=await query('Ipanema');
@@ -88,6 +96,11 @@ const mock = q => {
     await p.reload();
     await p.waitForFunction(()=>document.querySelector('#place').textContent==='IESP-UERJ');
     assert.equal((await recent())[0].uses,1,'restaurar não conta de novo');
+    for (const q of ['22260100', '22260-100', 'Rua da Matriz, 82']) {
+      await p.fill('#search',q);
+      assert.match(await p.locator('#results button').first().textContent(), /IESP-UERJ.*Favorito/);
+    }
+    await p.press('#search','Escape');
     const peer = await context.newPage();
     peer.on('pageerror',e=>errors.push(e.message));
     const loaded = () => peer.waitForFunction(()=>document.querySelector('#at').textContent.includes('consulta às'));

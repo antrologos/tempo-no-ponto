@@ -28,6 +28,13 @@ function brazilPlaces(fold, distance){
     const out=[];
     for(const p of landmarks){
       const city=fold(p.city), uf=fold(p.uf);
+      // Um CEP pode abranger vários imóveis. Usar o peso de uma busca pelo
+      // endereço e deixar o histórico e os favoritos distinguirem os locais.
+      if(p.postcode && /^\d{5}-?\d{3}$/.test(q.trim()) &&
+         q.trim().replace('-','') === p.postcode.replace('-','')){
+        out.push({place:{...p,detail:p.detail+', '+p.postcode},score:48,completion:false});
+        continue;
+      }
       const names=p.aliases.map(fold);
       const exact=names.some(n=>[n,n+' '+city,n+' '+uf,n+' '+city+' '+uf].includes(text));
       if(exact || (text.length>=5 && names.some(n=>n.startsWith(text)))){

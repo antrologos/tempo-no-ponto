@@ -5,20 +5,25 @@ const PointClimate = (() => {
   const fieldNames = ['precipitation_sum', 'temperature_2m_min', 'temperature_2m_max'];
   const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
   const val = (v) => (Number.isFinite(v) ? v.toFixed(1).replace('.', ',') : '—');
-  async function month(lat, lon, zone, period, signal) {
+  async function month(lat, lon, zone, period, signal, through, cacheOnly) {
     const [y, m] = period.split('-').map(Number),
       days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const last = period + '-' + days;
+    // O arquivo recusa datas futuras em UTC. Manter os dias faltantes
+    // como lacunas para não chamar o acumulado parcial de total mensal.
+    if (period + '-01' > through) return [];
     const params = new URLSearchParams({
       latitude: lat.toFixed(4),
       longitude: lon.toFixed(4),
       timezone: zone,
       models: 'era5',
       start_date: period + '-01',
-      end_date: period + '-' + days,
+      end_date: last < through ? last : through,
       daily: fieldNames.join(',')
     });
     const key = params.toString();
     if (cache.has(key)) return cache.get(key);
+    if (cacheOnly) return [];
     const ctrl = new AbortController(),
       abort = () => ctrl.abort(),
       timer = setTimeout(abort, 18000);
@@ -28,7 +33,7 @@ const PointClimate = (() => {
         signal: ctrl.signal,
         cache: 'no-store'
       });
-      if (!r.ok) throw new Error('Arquivo indisponível');
+      if (!r.ok) throw Object.assign(new Error('Arquivo indisponível'), {status:r.status});
       const { daily: d, daily_units: u } = await r.json();
       if (
         !Array.isArray(d?.time) ||
@@ -40,14 +45,16 @@ const PointClimate = (() => {
         throw new Error('Resposta incompleta');
       const rows = Array.from({ length: days }, (_, i) => {
         const date = period + '-' + String(i + 1).padStart(2, '0'),
-          index = d.time.indexOf(date);
+          index = date <= through ? d.time.indexOf(date) : -1;
         const [rain, low, high] = fieldNames.map((k) =>
           Number.isFinite(d[k][index]) ? d[k][index] : null
         );
         return { date, rain: rain >= 0 ? rain : null, low, high };
       });
-      if (cache.size >= 36) cache.delete(cache.keys().next().value);
-      if (rows.every((row) => row.rain !== null)) cache.set(key, rows);
+      if (rows.every((r) => r.rain !== null && r.low !== null && r.high !== null)) {
+        if (cache.size >= 36) cache.delete(cache.keys().next().value);
+        cache.set(key, rows);
+      }
       return rows;
     } finally {
       clearTimeout(timer);
@@ -65,18 +72,20 @@ const PointClimate = (() => {
     };
   }
   function open(el, { lat, lon, zone, signal, onDay, initial }) {
-    const date = PointTime.at(zone).date(Date.now()),
+    const now = Date.now(), date = PointTime.at(zone).date(now),
+      through = date < isoUTC(now) ? date : isoUTC(now),
       year = +date.slice(0, 4);
     const base = initial || PointTime.add(date.slice(0, 7) + '-01', -1).slice(0, 7);
     el.innerHTML =
       '<p>Veja como foi um mês passado ou como costuma ser nessa época do ano. A reanálise ERA5 combina medições com um modelo para estimar o tempo na região.</p>' +
       '<label>Mês e ano <input type="month" id="period" value="' +
       base +
-      '" min="1940-01" max="' +
+      '" required min="1940-01" max="' +
       (year + 100) +
       '-12"></label>' +
       '<button class="primary" id="history">Ver os dias deste mês</button><button class="option" id="typical">Comparar este mês em dez anos</button>' +
-      '<small>Até dez consultas ao arquivo do Open-Meteo. O período de dez anos é uma referência recente de clima, sem previsão para um dia futuro.</small><div id="climateResult" role="status"></div>';
+      '<small>A comparação usa o mesmo mês de ' + (year-10) + ' a ' + (year-1) +
+      ', em até dez consultas ao arquivo. É uma referência de clima, sem previsão para um dia futuro.</small><div id="climateResult" role="status"></div>';
     const result = el.querySelector('#climateResult'),
       input = el.querySelector('input');
     const buttons = Array.from(el.querySelectorAll('button'));
@@ -92,22 +101,33 @@ const PointClimate = (() => {
       input.disabled = true;
       const rows = [],
         annual = [];
+      let warning = '', stopped = false;
       try {
         for (let i = 0; i < (long ? 10 : 1); i++) {
           if (signal.aborted) return;
           const p = long ? year - 1 - i + period.slice(4) : period;
           result.textContent = 'Consultando ' + p.slice(5) + '/' + p.slice(0, 4) + '…';
-          const data = await month(lat, lon, zone, p, signal);
+          let data;
+          try {
+            data = await month(lat, lon, zone, p, signal, through, stopped);
+          } catch (e) {
+            if (signal.aborted) return;
+            warning = e.status === 429 ? 'Limite de consultas atingido. Tente mais tarde.' :
+              'O arquivo não respondeu por completo. Tente de novo mais tarde.';
+            if (!long) { result.textContent = warning; return; }
+            // Um mês ausente permite consultar os outros. Após cota, queda
+            // da rede ou falha do serviço, só aproveitar os dados já salvos.
+            if (e.status !== 404) stopped = true;
+            data = [];
+          }
           if (signal.aborted) return;
-          if (long) annual.push({ date: p, ...summarize(data), days: data.length });
-          else rows.push(...data);
-          if (long && i < 9) await new Promise((resolve) => setTimeout(resolve, 230));
+          if (long) {
+            const summary = summarize(data);
+            for (const k of ['low','high']) if (data.some(r => r[k] === null)) summary[k] = null;
+            annual.push({ date: p, ...summary });
+          } else rows.push(...data);
+          if (long && !stopped && i < 9) await new Promise((resolve) => setTimeout(resolve, 230));
         }
-      } catch (e) {
-        if (signal.aborted) return;
-        result.innerHTML =
-          '<p>O arquivo não respondeu por completo. Tente outro período ou consulte mais tarde.</p>';
-        return;
       } finally {
         input.disabled = false;
         buttons[1].disabled = false;
@@ -133,14 +153,16 @@ const PointClimate = (() => {
             ' dias com dados (1 mm ou mais). ' +
             (summary.total === null ? 'Mês incompleto.' : 'Total de ' + val(summary.total) + ' mm.')
           : 'Sem dados neste mês. O arquivo tem atraso de alguns dias.';
-      const list = long ? annual.reverse() : rows;
+      const list = long ? annual.reverse() : rows.filter(r => r.date <= date);
       const value = (r) => (long ? r.total : r.rain),
         max = Math.max(1, ...list.map(value));
       result.innerHTML =
+        (warning ? '<p class="week-warning">' + warning + '</p>' : '') +
         '<p><b>' +
         text +
         '</b></p><p class="meta">Barras de chuva acumulada. Temperaturas ' +
-        (long ? 'mínimas e máximas médias.' : 'mínimas e máximas. Toque no dia para ver as horas.') +
+        (long ? 'mínimas e máximas médias de meses completos.' :
+          'mínimas e máximas. Toque no dia para ver as horas. Os valores por hora podem diferir do total diário do ERA5 porque usam outra seleção de modelos.') +
         ' Traço indica dado ausente.</p>' +
         list
           .map((r, i) => {
@@ -152,7 +174,6 @@ const PointClimate = (() => {
               ' class="climate-row" data-idx="' +
               i +
               '"' +
-              (!long && r.date > date ? ' disabled' : '') +
               '><b>' +
               (long ? r.date.slice(0, 4) : r.date.slice(8)) +
               '</b><span style="--p:' +

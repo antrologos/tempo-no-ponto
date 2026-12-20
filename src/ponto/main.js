@@ -124,18 +124,19 @@ function stop() {
   $('play').innerHTML = icon('play', true);
   $('play').setAttribute('aria-label', 'Animar por hora');
 }
-let dialogController;
+let dialogController, weatherView;
 function closeModal() {
   dialogController?.abort();
   $('dialog').close();
 }
-function modal(title, body) {
+function modal(title, body, view = null) {
   // Uma resposta atrasada do GPS não pode fechar uma escolha em andamento.
   keepView();
   stop();
   pauseRadar();
   dialogController?.abort();
   dialogController = new AbortController();
+  weatherView = view;
   $('title').textContent = title;
   $('content').innerHTML = body;
   if (!$('dialog').open) $('dialog').showModal();
@@ -254,7 +255,8 @@ function cancelRequest() {
   task = null;
 }
 function freshRow(row) {
-  return row?.origin && !row.issue && Date.now() - row.loaded < 30 * 60000;
+  return row?.origin && !row.issue && Date.now() - row.loaded < 30 * 60000 &&
+    !(row.t >= PointTime.today(row.loaded) && row.t < now());
 }
 function remember(row, loaded) {
   const prior = rows.get(row.t);
@@ -437,7 +439,7 @@ function risks(r) {
 }
 $('conditions').onclick = async () => {
   if (task && task.start <= t && task.end > t) {
-    modal('Condições por hora', '<p>Buscando as condições do dia…</p>');
+    modal('Condições por hora', '<p>Buscando as condições do dia…</p>', 'conditions');
     const owner = dialogController;
     await task.promise;
     if (owner.signal.aborted) return;
@@ -473,7 +475,8 @@ $('conditions').onclick = async () => {
             '</button>'
           );
         })
-        .join('')
+        .join(''),
+    'conditions'
   );
   const slots = times.slice();
   $('content')
@@ -714,12 +717,12 @@ let searchController,
   searchSeq = 0,
   locSeq = 0;
 function parseCoords(str) {
-  const a = str
-    .replaceAll('−', '-')
-    .trim()
-    .split(/\s*[,;]\s*|\s+/);
-  if (a.length !== 2 || a.some((x) => !/^[-+]?\d+(\.\d+)?$/.test(x))) return null;
-  const p = { lat: +a[0], lon: +a[1], label: neutral };
+  // Vírgula decimal nos dois números (por exemplo −22,95; −43,19).
+  // Manter a vírgula entre latitude e longitude dos links convencionais.
+  const raw = str.replaceAll('−', '-').trim();
+  const pair = /^([+-]?\d+(?:[.,]\d+)?)(?:\s*[;,]\s*|\s+)([+-]?\d+(?:[.,]\d+)?)$/.exec(raw);
+  if (!pair) return null;
+  const p = { lat: +pair[1].replace(',', '.'), lon: +pair[2].replace(',', '.'), label: neutral };
   return valid(p) ? p : null;
 }
 function cancelSearch() {
@@ -760,6 +763,10 @@ function search() {
   const pair = parseCoords(q);
   if (pair) {
     results([pair]);
+    return;
+  }
+  if (/^[\d\s.,;−+-]+$/.test(q) && /[,;]/.test(q)) {
+    results([], 'Confira a latitude (−90 a 90) e a longitude (−180 a 180), como em −22,95 −43,19.');
     return;
   }
   const ref = PointSearch.reference(q, gpsReference(), place);
@@ -1252,12 +1259,34 @@ function scrub(e) {
     i = clamp(floor(((e.clientX - r.left) * times.length) / r.width), 0, times.length - 1);
   if (times[i] !== t) jump(times[i]);
 }
+// No celular, o mesmo gesto pode selecionar uma hora ou rolar a página.
+// Não alterar a previsão até distinguir um toque de um arraste vertical.
+let plotGesture;
 plot.onpointerdown = (e) => {
+  if (!e.isPrimary) { plotGesture = null; return; }
+  if (e.button !== 0) return;
   plot.setPointerCapture(e.pointerId);
-  scrub(e);
+  plotGesture = { id:e.pointerId, x:e.clientX, y:e.clientY, drag:e.pointerType !== 'touch' };
+  if (plotGesture.drag) scrub(e);
 };
 plot.onpointermove = (e) => {
-  if (plot.hasPointerCapture(e.pointerId)) scrub(e);
+  if (plotGesture?.id !== e.pointerId) return;
+  if (!plotGesture.drag) {
+    const dx = Math.abs(e.clientX - plotGesture.x), dy = Math.abs(e.clientY - plotGesture.y);
+    if (Math.max(dx,dy) < 8) return;
+    if (dy >= dx) { plotGesture = null; return; }
+    plotGesture.drag = true;
+  }
+  scrub(e);
+};
+plot.onpointerup = (e) => {
+  if (plotGesture?.id !== e.pointerId) return;
+  const {drag, y} = plotGesture;
+  plotGesture = null;
+  if (drag || Math.abs(e.clientY - y) < 8) scrub(e);
+};
+plot.onpointercancel = plot.onlostpointercapture = (e) => {
+  if (plotGesture?.id === e.pointerId) plotGesture = null;
 };
 plot.onkeydown = (e) => {
   const next = {
@@ -1352,21 +1381,21 @@ $('day').onclick = () => {
 };
 $('table').onclick = async () => {
   const rain = mode === 'rain';
-  const slots = times.slice();
-  const selected = t;
-  const title = meta[mode][0] + ' · ' + clock.label(selected);
+  const title = () => meta[mode][0] + ' · ' + clock.label(t);
   // Se a pessoa abriu a tabela enquanto a data carregava, a primeira
   // renderização com lacunas não deve ficar congelada na tela.
-  if (task && task.start <= selected && task.end > selected) {
-    modal(title, '<p>Buscando os horários do dia…</p>');
+  if (task && task.start <= t && task.end > t) {
+    modal(title(), '<p>Buscando os horários do dia…</p>', 'table');
     const owner = dialogController;
     await task.promise;
     if (owner.signal.aborted) return;
   }
+  const slots = times.slice();
+  const selected = t;
   const issue = problem || slots.map(ts => rows.get(ts)?.issue).find(Boolean);
   const source = slots.every(ts => ts < now()) ? 'Estimativa passada' : wn ? 'WeatherNext 3' : 'Previsão principal';
   modal(
-    title,
+    title(),
     (issue ? '<p class="week-warning">' + escapeHTML(issue) + ' Feche a tabela e toque em Atualizar.</p>' : '') +
     '<p class="meta">' + source + ' · Hora local. Toque em uma hora para ver no mapa.</p>' +
       (rain && slots.some(ts => ts >= now()) ? '<p class="meta">Mesmo com 0,0 mm pode chover. ' +
@@ -1391,7 +1420,8 @@ $('table').onclick = async () => {
             '</span></button>'
           );
         })
-        .join('')
+        .join(''),
+    'table'
   );
   $('content')
     .querySelectorAll('button')
@@ -1407,21 +1437,23 @@ $('table').onclick = async () => {
     );
 };
 $('week').onclick = () => openWeek();
-async function openWeek(force = false) {
+async function openWeek(force = false, choice) {
   const lastStart = PointTime.add(clock.date(lastSlot()), -6);
   const start = clock.date(t) < lastStart ? clock.date(t) : lastStart,
     days = Array.from({ length: 7 }, (_, i) => clock.hours(PointTime.add(start, i)));
   const flat = days.flat();
   if (!flat.length) return;
-  modal(meta[mode][0] + ' em sete dias', '<p>Buscando os horários da semana…</p>');
+  modal(meta[mode][0] + ' em sete dias', '<p>Buscando os horários da semana…</p>', 'week');
   const controller = dialogController;
-  await request(max(flat[0], Date.UTC(1940,0,1)), min(flat.at(-1) + HOUR, maxTime()), force, controller.signal);
+  // Ao virar o dia, a janela de Agora ainda inclui horas da véspera.
+  const first = rolling ? min(flat[0], now() - 4*HOUR) : flat[0];
+  await request(max(first, Date.UTC(1940,0,1)), min(flat.at(-1) + HOUR, maxTime()), force, controller.signal);
   if (controller.signal.aborted) return;
   const issue = problem || flat.map(ts => rows.get(ts)?.issue).find(Boolean);
   const warning = issue ? '<div class="week-warning" role="status">' + escapeHTML(issue) +
     ' Alguns horários podem estar desatualizados ou sem dados.<button class="link" id="retry-week">Tentar de novo</button></div>' : '';
   function connect() {
-    if ($('retry-week')) $('retry-week').onclick = () => openWeek(true);
+    if ($('retry-week')) $('retry-week').onclick = () => openWeek(true, weekTab());
     $('content').querySelectorAll('.heat').forEach(b => {
       b.onclick = e => {
         const time = Number(e.target.dataset.time);
@@ -1443,7 +1475,7 @@ async function openWeek(force = false) {
       if (choice) $('week-' + choice)?.focus({preventScroll:true});
       connect();
     };
-    draw();
+    draw(choice);
     return;
   }
   const values = flat.map((x) => rows.get(x)?.[mode]).filter(finite);
@@ -1588,10 +1620,35 @@ $('intro').onclick = () => {
     '<p>Toque no mapa ou procure um lugar. Use dois dedos para ampliar e girar. A bússola volta ao norte.</p>'
   );
 };
+function weekTab() {
+  if ($('week-volume')?.getAttribute('aria-pressed') === 'true') return 'volume';
+  if ($('week-chance')?.getAttribute('aria-pressed') === 'true') return 'chance';
+}
+function updateVisible(view) {
+  const top = $('dialog').scrollTop;
+  let pending;
+  if (view === 'week') {
+    pending = openWeek(true, weekTab());
+  } else {
+    refreshWindow(true);
+    if (view) pending = $(view).onclick();
+  }
+  pending?.then(() => {
+    if ($('dialog').open && weatherView === view) $('dialog').scrollTop = top;
+  });
+}
+let checkedHour = now(), connectionRestored = false;
 function tick() {
   if (document.hidden) return;
+  const reconnected = connectionRestored;
+  connectionRestored = false;
+  if (reconnected) layers?.retry();
   const time = now(),
     changed = follow && t !== time;
+  const view = $('dialog').open ? weatherView : null;
+  const crossed = checkedHour !== time && (view === 'week' ||
+    times.some(ts => ts >= checkedHour && ts < time));
+  checkedHour = time;
   if (changed) t = time;
   for (const [ts, row] of forecastMaps[0]) {
     if ((row.fromCache && Date.now() - row.loaded >= PointCache.lifetime) ||
@@ -1604,8 +1661,9 @@ function tick() {
   const row = rows.get(t);
   const lastAttempt = row?.failedAt ?? row?.loaded;
   const expired = !finite(lastAttempt) || Date.now() - lastAttempt >= 30 * 60000;
-  if (!task && (changed || expired))
-    refreshWindow(true);
+  const retry = reconnected && (problem || row?.issue || (view && $('content').querySelector('.week-warning')));
+  if (!task && (changed || crossed || expired || retry))
+    updateVisible(view);
   else render();
 }
 document.addEventListener('visibilitychange', () => {
@@ -1624,11 +1682,20 @@ window.addEventListener('hashchange', () => {
   }
   choose(target);
 });
-setInterval(tick, 60000);
+// Alinhar o relógio ao minuto civil em vez de contar da abertura do app.
+function scheduleTick() {
+  setTimeout(() => {
+    scheduleTick();
+    tick();
+  }, 60000 - Date.now() % 60000);
+}
+scheduleTick();
 window.addEventListener('resize', () => render());
 window.addEventListener('online', () => {
-  layers?.retry();
-  if (problem || rows.get(t)?.issue) refreshWindow(true);
+  // Se a rede voltar com o app em segundo plano, aguardar a próxima
+  // abertura sem perder o sinal nem consumir a cota em segundo plano.
+  connectionRestored = true;
+  tick();
 });
 const [coordinates, passage] = location.hash.slice(1).split('@');
 const selected = parseCoords(coordinates);

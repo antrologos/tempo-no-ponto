@@ -103,12 +103,13 @@ const PointSearch = (() => {
   }));
   const abbrev = {r:'rua',av:'avenida',rod:'rodovia',pca:'praca',dr:'doutor',prof:'professor'};
   function terms(s) {
-    return fold(s).split(' ').filter(t => t && !/^(da|das|de|do|dos|e)$/.test(t))
+    return fold(String(s).replace(/\b(\d{5})-(\d{3})\b/g,'$1$2')).split(' ').filter(t => t && !/^(da|das|de|do|dos|e)$/.test(t))
       .map(t => Object.hasOwn(abbrev,t) ? abbrev[t] : t);
   }
   function state(q) {
-    const last = fold(q).split(' ').at(-1).toUpperCase();
-    if (terms(q).length > 1 && states.has(last)) return last;
+    // Ler a sigla antes de remover acentos. "Praça da Sé" não pede Sergipe.
+    const last = q.trim().match(/(?:^|[\s,/-])([a-z]{2})$/i)?.[1].toUpperCase();
+    if (terms(q).length > 1 && states.has(last) && !/\bda\s+se$/i.test(q.trim())) return last;
     const parts = q.split(/[,/]/);
     if (parts.length > 1) {
       const suffix = fold(parts.at(-1));
@@ -126,7 +127,7 @@ const PointSearch = (() => {
     if (!Array.isArray(coords)) return null;
     const [lon, lat] = coords;
     if (!valid({lat,lon})) return null;
-    const br = props.countrycode === 'BR';
+    const br = String(props.countrycode).toUpperCase() === 'BR';
     let region = props.state;
     if (br) for (const [uf,name] of states) if (name === fold(region)) region = uf;
     const city = catalog.localName(props.city || props.town || props.village, region);
@@ -144,6 +145,10 @@ const PointSearch = (() => {
     const qualified = uf && !fold(q).endsWith(' '+uf.toLowerCase())
       ? q.replace(/[,/][^,/]*$/, ' '+uf) : q;
     const list = [], target = terms(qualified), query = target.join(' ');
+    const location = uf ? target.slice(0,-1) : target;
+    const address = location.some(w => /^\d{8}$/.test(w)) ||
+      (location.length > 1 && location.some(w => /^\d+$/.test(w) ||
+        ['rua','avenida','rodovia','praca','travessa','alameda','estrada'].includes(w)));
     function add(p, attrs) {
       if (!valid(p) || !p.label) return;
       const item = list.find(r => key(r.p) === key(p) || (
@@ -165,13 +170,22 @@ const PointSearch = (() => {
       const words = label.concat(terms(p.detail || ''));
       const fits = w => words.some(v => /^\d+$/.test(w) ? v === w : v.startsWith(w));
       const exact = name === query, named = target.some(t => label.some(v => v.startsWith(t)));
-      const match = target.every(fits) && (!query || named);
-      // UF e número explícitos prevalecem sobre a proximidade.
-      if (!local && uf && !words.includes(uf.toLowerCase())) continue;
+      // Um estabelecimento pode ter apenas o endereço nos detalhes. Evitar
+      // que uma palavra genérica como "Rua" promova todos os favoritos.
+      const match = target.every(fits) && (!query || named || address);
+      // A sigla precisa descrever a região, não uma palavra do logradouro.
+      // Os itens guardados pelo app têm a UF no fim do detalhe, antes do CEP.
+      if (!local && uf) {
+        const region = p.uf ?? String(p.detail).match(/(?:^|,\s*)([A-Z]{2})(?:,\s*\d{5}-?\d{3})?$/)?.[1];
+        if (region && region !== uf) continue;
+        // Uma sigla ambígua também pode ser estrangeira, como Boston, MA.
+        if (!region && !(index != null && target.slice(0,-1).every(fits)) &&
+            !words.includes(uf.toLowerCase())) continue;
+      }
       if (!local && target.some(t => /^\d+$/.test(t) && !fits(t))) continue;
       if (!local && !match && index == null) continue;
       let score = !query ? 0 : local ? local.score :
-        !match ? -20 : exact ? 90 : name.startsWith(query) ? 70 : 55;
+        !match ? -20 : exact ? 90 : !named ? 48 : name.startsWith(query) ? 70 : 55;
       if (score >= 0) {
         if (saved) score += 18;
         if (at) score += 12 + 13/(1+(Date.now()-at)/604800000) + 5*Math.log2(Math.min(8,uses));

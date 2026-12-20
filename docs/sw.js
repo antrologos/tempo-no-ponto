@@ -1,5 +1,5 @@
 /* Só o aplicativo. Locais e previsões nunca são gravados no cache offline. */
-const name = 'tnp-vfe883c552139ad7d';
+const name = 'tnp-v95b119f033b802be';
 const shell = [
   './',
   'index.html',
