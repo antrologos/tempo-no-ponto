@@ -31,6 +31,7 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
       let clock = now + 5*60000;
       Date.now = () => clock;
       window.advance = () => { clock += 31*60000; };
+      window.changeDate = ts => { now = ts; clock = ts + 5*60000; };
       window.calls = [];
       const png = async color => {
         const c = document.createElement('canvas');
@@ -454,6 +455,31 @@ const H = 3600000, now = Date.UTC(2027,0,2,2);
     await wait();
     await color('rain',3,15,15);
     assert.equal((await calls()).length,beforeRetry+2,'outras grades e a nova resposta são reutilizadas');
+    // A mesma hora local ocorre duas vezes na volta do horário de verão.
+    // Usar os dois instantes UTC distintos sem mudar os dados consultados.
+    const first = Date.UTC(2027,10,7,5), second = first+H, zone = 'America/New_York';
+    await page.evaluate(ts=>{ window.gap=false; window.freshRadar=false; changeDate(ts); },first);
+    await set('rain',{zone,t:first});
+    await wait();
+    assert.match(await text(),/07\/11, 01:00 UTC−4–01:00 UTC−5/);
+    await color('rain',2.5);
+    await set('rain',{zone,t:second});
+    assert.match(await text(),/01:00 UTC−5–02:00 UTC−5/);
+    await color('rain',0);
+    await set('wind',{zone,t:first});
+    assert.match(await text(),/01:00 UTC−4/);
+    await set('wind',{zone,t:second});
+    assert.match(await text(),/01:00 UTC−5/);
+    for(const [ts,offset] of [[first,4],[second,5]]){
+      await page.evaluate(ts=>changeDate(ts),ts);
+      await set('radar',{zone,t:null,lat:40.71,lon:-74});
+      await page.waitForFunction(()=>statusLayer.frames.length===6);
+      assert.ok((await text()).includes('01:00 UTC−'+offset),await text());
+      assert.equal(await page.evaluate(()=>statusLayer.frames.at(-1)),ts);
+    }
+    await page.evaluate(ts=>changeDate(ts),now);
+    await set('temp');
+    await wait();
     await page.evaluate(()=>{ m.jumpTo({zoom:2}); });
     assert.ok(!await active());
     assert.match(await text(),/Aproxime/);

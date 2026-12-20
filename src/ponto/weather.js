@@ -76,13 +76,14 @@ const PointWeather = (() => {
         credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'});
       if(response.status===429)
         throw Object.assign(new AppError('Limite de consultas atingido. Tente mais tarde.'),{status:429});
-      if(!response.ok) throw new AppError('O serviço de meteorologia está indisponível.');
+      if(!response.ok) throw Object.assign(new AppError('O serviço de meteorologia está indisponível.'),
+        {retryable:response.status>=500});
       return grid(await response.json(),lat,lon);
     } catch(error){
       cancelled(signal);
-      if(controller.signal.aborted) throw new AppError('A consulta demorou demais. Tente novamente.');
+      if(controller.signal.aborted) throw Object.assign(new AppError('A consulta demorou demais. Tente novamente.'),{retryable:true});
       if(error instanceof AppError) throw error;
-      throw new AppError('Não foi possível consultar o tempo. Verifique a conexão.');
+      throw Object.assign(new AppError('Não foi possível consultar o tempo. Verifique a conexão.'),{retryable:true});
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort',abort);
@@ -144,7 +145,7 @@ const PointWeather = (() => {
   // Fim exclusivo da janela publicada, contado em dias UTC, inclusive hoje.
   const horizon = (wn, now=Date.now()) => (Math.floor(now/DAY) + (wn ? 15 : 16)) * DAY;
 
-  async function load({lat,lon,start,end,source='main',signal}){
+  async function load({lat,lon,start,end,source='main',signal,retryOnReconnect}){
     cancelled(signal);
     if(!Number.isFinite(lat) || Math.abs(lat)>90 || !Number.isFinite(lon) || Math.abs(lon)>180)
       throw new AppError('Coordenadas inválidas.');
@@ -176,8 +177,17 @@ const PointWeather = (() => {
 
     // Mesclar por timestamp, sem deslocar os valores quando há lacunas.
     // A falha do GFS tira só as faixas. A do arquivo preserva a previsão.
-    const results = await Promise.allSettled(jobs.map(job => request(lat,lon,signal,job)));
+    const run = job => request(lat,lon,signal,job);
+    const results = await Promise.allSettled(jobs.map(run));
     cancelled(signal);
+    // A rede pode ter voltado enquanto uma resposta ainda estava pendente.
+    // Repetir uma vez somente as consultas essenciais com falha transitória.
+    if(retryOnReconnect?.() && !results.some(r => r.reason?.status === 429)){
+      const pending = jobs.map((job,i) => i).filter(i => jobs[i].origin && results[i].reason?.retryable);
+      const retries = await Promise.allSettled(pending.map(i => run(jobs[i])));
+      cancelled(signal);
+      pending.forEach((i,j) => { results[i] = retries[j]; });
+    }
     let failure;
     for(const [i,job] of jobs.entries()){
       const result = results[i];
@@ -186,8 +196,10 @@ const PointWeather = (() => {
           failure = result.reason;
           // O histórico pode estar disponível mesmo quando a previsão falhou.
           // Manter o motivo por período para que as lacunas possam ser retentadas.
-          for(const row of rows) if(row.t>=job.first && row.t<job.stop)
+          for(const row of rows) if(row.t>=job.first && row.t<job.stop){
             row.issue = failure instanceof AppError ? failure.message : 'Não foi possível consultar a previsão.';
+            if(failure.status===429) row.limited = true;
+          }
         }
         continue;
       }

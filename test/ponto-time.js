@@ -15,6 +15,28 @@ assert.equal(repeat.length, 25);
 assert.notEqual(ny.hour(repeat[1], true), ny.hour(repeat[2], true));
 const nepal = PointTime.at('Asia/Kathmandu');
 assert.equal(nepal.hour(nepal.hours('2026-01-01')[0]), '00h45');
+function rainView(clock, dates, missing = false) {
+  const days = dates.map(d => clock.hours(d)), hours = days.flat();
+  const rows = new Map(hours.map(ts => [ts,{origin:'Open-Meteo',rain:1,chance:40}]));
+  // A última hora atravessa a meia-noite no Nepal. Seus 4 mm entram uma única vez.
+  rows.get(days[0].at(-1)).rain = 4;
+  if (missing) rows.delete(days[0].at(-1));
+  return PointWeek.rain(days,rows,clock,hours[0],false,hours[0],'volume');
+}
+const dates = ['2026-01-01','2026-01-02'];
+const kathmandu = rainView(nepal,dates);
+assert.match(kathmandu,/Total em 24 h/);
+assert.doesNotMatch(kathmandu,/Total do dia/);
+assert.match(kathmandu,/Cada linha soma a chuva das 00h45 às 00h45 do dia seguinte/);
+assert.deepEqual([...kathmandu.matchAll(/class="total">([^<]+)/g)].map(m => m[1]),['27,0 mm','24,0 mm']);
+assert.match(rainView(nepal,dates,true),/class="total">Incompleto/);
+assert.match(rainView(PointTime.at('Asia/Kolkata'),dates),/das 00h30 às 00h30 do dia seguinte/);
+const lordHowe = rainView(PointTime.at('Australia/Lord_Howe'),['2026-04-05','2026-04-06']);
+assert.match(lordHowe,/<small>das 00h às 00h30 do dia seguinte<\/small>/);
+assert.match(lordHowe,/<small>das 00h30 às 00h30 do dia seguinte<\/small>/);
+assert.doesNotMatch(lordHowe,/Total em 24 h|Total do dia/);
+assert.match(rainView(ny,['2025-11-02']),/Total do dia/);
+assert.match(rainView(PointTime.at('America/Sao_Paulo'),dates),/Total do dia/);
 assert.equal(PointClimate.summarize([]).total, null);
 for (const date of ['2025-03-09','2025-11-02']) {
   const hours = ny.hours(date);

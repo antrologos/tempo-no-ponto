@@ -248,6 +248,22 @@ function chart(list,field='temp',wn=false){
   assert.equal(mist.code,95);
   await assert.rejects(partial.load({source:'wn'}),AppError);
   await assert.rejects(setup(()=>({ok:false,status:429})).load(),{status:429});
+  // Reconexão no meio da consulta. Preservar o histórico já obtido e repetir
+  // somente a parte indisponível. Não insistir quando a API limita consultas.
+  for(const status of [503,429,400]){
+    let attempts = 0;
+    const reconnect = setup((body,u)=>{
+      if(u.hostname.includes('ensemble') && !attempts++) return {ok:false,status};
+    });
+    const [past,next] = await reconnect.load({source:'wn',start:now-H,retryOnReconnect:()=>true});
+    assert.equal(past.origin,'Open-Meteo');
+    assert.equal(next.origin, status===503 ? 'WeatherNext 3' : null);
+    assert.equal(reconnect.urls.length,status===503 ? 3 : 2);
+    assert.equal(!!next.limited,status===429);
+  }
+  const down = setup(()=>({ok:false,status:503}));
+  await assert.rejects(down.load({source:'wn',retryOnReconnect:()=>true}),AppError);
+  assert.equal(down.urls.length,2);
   await assert.rejects(setup(body=>{body.latitude+=10;}).load(),AppError);
   await assert.rejects(setup(body=>{body.hourly.time[1]=body.hourly.time[0];}).load(),AppError);
   const invalid = setup();

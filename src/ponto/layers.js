@@ -35,8 +35,15 @@ const PointLayers = (() => {
       hour:'2-digit', minute:'2-digit', timeZone:zone || 'UTC', ...opt
     });
     try {
-      return format({day:'2-digit',month:'2-digit'}).format(t) +
-        (interval ? '–' + format().format(t + HOUR) : '') + (!zone ? ' UTC' : '');
+      // Na volta do horário de verão até o radar pode ter duas imagens às
+      // 01:00 locais. Exibir o deslocamento dos dois lados da mudança.
+      const zoned = zone && format({timeZoneName:'shortOffset'});
+      const offset = ts => zoned.formatToParts(ts).find(p => p.type === 'timeZoneName')?.value;
+      const changed = zone && offset(t - 2*HOUR) !== offset(t + (interval ? 3 : 2)*HOUR);
+      const label = (ts, options) => format(changed ? {...options,timeZoneName:'shortOffset'} : options)
+        .format(ts).replace('GMT','UTC').replace('UTC-', 'UTC−');
+      return label(t,{day:'2-digit',month:'2-digit'}) +
+        (interval ? '–' + label(t + HOUR) : '') + (!zone ? ' UTC' : '');
     } catch (_) { return stamp(t, null, interval); }
   }
 
@@ -549,7 +556,7 @@ const PointLayers = (() => {
       const res = kind === 'grid' && wn ? (fine.includes(mode) ? .05 : .1) : undefined;
       const extra = !res && extraFields.includes(mode);
       const key = [kind,lat,lon].join('/');
-      const isValid = entry => entry?.kind === kind && (kind === 'radar'
+      const isValid = entry => entry?.kind === kind && entry.at <= Date.now() && (kind === 'radar'
         ? entry.key === key && Date.now()-entry.at < 5*MIN
         : entry.extra === extra && entry.area.res === res && entry.hour === hour &&
           entry.span.late === span.late && Date.now()-entry.at < 30*MIN && covers(entry.area,view));
@@ -571,7 +578,7 @@ const PointLayers = (() => {
       else {
         // A escala sobrevive à troca de janela e de modelo. Ao abrir o mapa
         // já em uma data distante, as referências vêm do período consultado.
-        current.ref = cache.references.find(r => hour-r.hour < 6*HOUR && near(r,view) &&
+        current.ref = cache.references.find(r => r.hour <= hour && hour-r.hour < 6*HOUR && near(r,view) &&
           (!temperatures.includes(mode) || r.ranges?.[mode])) ||
           {...reference(view),hour};
         publish('Buscando previsão regional…',[],'loading');

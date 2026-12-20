@@ -75,7 +75,8 @@ const finite = Number.isFinite,
 const coord = (p) => p.lat.toFixed(4) + ', ' + p.lon.toFixed(4);
 const key = (p) => p.lat.toFixed(6) + ',' + p.lon.toFixed(6);
 const fp = (v, k) =>
-  !finite(v) ? '—' : num(v, meta[k][2]) + (['%', '°'].includes(meta[k][1]) ? '' : ' ') + meta[k][1];
+  !finite(v) ? '—' : k === 'rain' ? PointWeek.mm(v) :
+    num(v, meta[k][2]) + (['%', '°'].includes(meta[k][1]) ? '' : ' ') + meta[k][1];
 const neutral = 'Ponto no mapa',
   now = () => PointTime.today(Date.now()),
   quickModes = ['rain', 'temp', 'wind'];
@@ -219,7 +220,7 @@ function choose(p) {
   refreshWindow();
 }
 function refreshWindow(force = false) {
-  const today = clock.date(now()),
+  const today = clock.date(Date.now()),
     date = clock.date(t);
   if (date >= PointTime.add(today, -1) && date <= PointTime.add(today, 3)) {
     const start = clock.hours(PointTime.add(today, -1))[0] ?? now() - DAY;
@@ -255,7 +256,7 @@ function cancelRequest() {
   task = null;
 }
 function freshRow(row) {
-  return row?.origin && !row.issue && Date.now() - row.loaded < 30 * 60000 &&
+  return row?.origin && !row.issue && row.loaded <= Date.now() && Date.now() - row.loaded < 30 * 60000 &&
     !(row.t >= PointTime.today(row.loaded) && row.t < now());
 }
 function remember(row, loaded) {
@@ -264,8 +265,8 @@ function remember(row, loaded) {
   // da previsão preservada continua sendo a da última consulta com sucesso.
   const wasForecast = prior?.origin && row.t >= PointTime.today(prior.loaded) && row.t < now();
   if (row.issue) {
-    const saved = prior?.origin && !wasForecast ? prior : row;
-    rows.set(row.t, {...saved, issue:row.issue, failedAt:loaded});
+    const usable = prior?.origin && !wasForecast && prior.loaded <= loaded && loaded - prior.loaded < PointCache.lifetime;
+    rows.set(row.t, {...(usable ? prior : row), issue:row.issue, limited:row.limited, failedAt:loaded});
   } else rows.set(row.t, {...row, loaded});
 }
 function cached(start, end) {
@@ -275,7 +276,7 @@ function cached(start, end) {
   }
   return true;
 }
-async function request(start, end, force = false, owner) {
+async function request(start, end, force = false, owner, weekDate) {
   if (!force && cached(start, end)) {
     if (rows.get(t)?.fromCache) {
       PointRecent.record(place);
@@ -306,13 +307,17 @@ async function request(start, end, force = false, owner) {
       await new Promise((resolve) => setTimeout(resolve, 220));
       if (signal.aborted) return;
       const started = now();
-      const result = await PointWeather.load({ ...place, start, end, source: wn ? 'wn' : 'main', signal });
+      job.reconnected = false;
+      const result = await PointWeather.load({ ...place, start, end, source: wn ? 'wn' : 'main', signal,
+        retryOnReconnect: () => job.reconnected && !document.hidden && navigator.onLine });
       if (signal.aborted) return;
       if (now() !== started && end > started && start < now()) {
         // O modelo consultado antes da virada não descreve o passado.
         if (follow) t = now();
         cancelRequest();
-        return request(start, end, true, owner);
+        // openWeek vai buscar a nova semana. Evitar repetir a semana anterior.
+        if (weekDate && weekDate !== weekStart()) return;
+        return request(start, end, true, owner, weekDate);
       }
       const loaded = Date.now();
       if (result.some(r => r.t === t && r.origin)) PointRecent.record(place);
@@ -326,7 +331,7 @@ async function request(start, end, force = false, owner) {
         problem =
           e instanceof AppError ? e.message : 'Não foi possível consultar o tempo. Confira a conexão.';
         const failedAt = Date.now();
-        for (let ts=start; ts<end; ts+=HOUR) remember({t:ts, issue:problem},failedAt);
+        for (let ts=start; ts<end; ts+=HOUR) remember({t:ts, issue:problem, limited:e.status === 429},failedAt);
         if (start < now() && end > now() - 30 * DAY) readObservations();
       }
     } finally {
@@ -508,18 +513,20 @@ function description(r, past) {
   const low = r.prob?.[0] ?? r.chance,
     high = r.prob?.[1] ?? r.chance;
   if (!finite(low)) return 'Sem previsão de chance para esta hora.';
+  if (!wn && r.rain >= .2 && high < 25)
+    return 'A chance é baixa, mas há previsão de ' + fp(r.rain, 'rain') + ' nesta hora.';
   return (
     (low >= 60 ? 'Chuva provável' : high < 25 ? 'Pouca chance de chuva' : 'Pode chover') +
     ' entre ' +
-    clock.hour(t) +
+    clock.hour(t, true) +
     ' e ' +
-    clock.hour(t + HOUR) +
+    clock.hour(t + HOUR, true) +
     '.'
   );
 }
 function render() {
   const date = clock.date(t),
-    today = clock.date(now()),
+    today = clock.date(Date.now()),
     past = t < now(),
     r = rows.get(t) || {};
   const obs = observations.get(mode + t),
@@ -550,7 +557,7 @@ function render() {
     !problem && !r.issue && (!r.loaded || Date.now() - r.loaded < 30 * 60000) && (!missing || !!task);
   $('retry').hidden = !!task;
   $('error').textContent =
-    problem || (r.issue ? r.issue + (r.origin ? ' Mostrando a consulta anterior.' : '') : '') ||
+    (problem || r.issue ? (problem || r.issue) + (r.origin ? ' Mostrando a consulta anterior.' : '') : '') ||
     (missing ? 'Sem cobertura para este indicador nesta hora.' : 'Os dados têm mais de 30 minutos.');
   $('day').innerHTML =
     (date === today
@@ -613,8 +620,11 @@ function render() {
   } else if (rain) {
     if (zeroRisk)
       detail.push(
-        'O volume previsto é zero, mas ainda pode chover. A chance leva em conta outros cenários.'
+        wn ? 'A média arredondada é 0,0 mm. Alguns cenários ainda podem ter chuva.' :
+          'Ainda pode chover. A chance e a quantidade de chuva são calculadas separadamente.'
       );
+    else if (!wn && v >= .2 && finite(r.chance) && r.chance < 25)
+      detail.push('As duas estimativas divergem. A porcentagem indica a chance de chover e o volume vem de outro cálculo.');
     else detail.push('A chance indica se pode chover. A barra mostra quanta água pode cair em uma hora.');
     if (wn)
       detail.push(
@@ -692,7 +702,8 @@ function render() {
   $('at').textContent =
     'Horário local · ' +
     zone.replaceAll('_', ' ') +
-    (task ? ' · atualizando…' : r.loaded ? ' · consulta às ' + localTime(r.loaded) : '');
+    (task ? ' · atualizando…' : r.loaded ? ' · consulta às ' + localTime(r.loaded) +
+      (clock.date(r.loaded) === today ? '' : ' de ' + clock.label(r.loaded)) : '');
   $('bubble').textContent = (finite(v) ? value : task ? '…' : 'Sem dados') + ' · ' + clock.hour(t);
   updateLayer();
 }
@@ -1311,7 +1322,7 @@ function openDay(date) {
     return;
   }
   const hour = clock.hour(t);
-  const same = options.find(x => clock.hour(x) === hour);
+  const same = options.includes(t) ? t : options.find(x => clock.hour(x) === hour);
   // No último dia local, o fim UTC pode cortar a hora habitual da consulta.
   const distance = ts => Math.abs(parseInt(clock.hour(ts)) - parseInt(hour));
   const selected = same ?? options.reduce((a,b) => distance(b) < distance(a) ? b : a);
@@ -1334,7 +1345,7 @@ function climate(initial) {
 }
 $('archive').onclick = () => climate();
 $('day').onclick = () => {
-  const today = clock.date(now()), last = clock.date(lastSlot()), days = [];
+  const today = clock.date(Date.now()), last = clock.date(lastSlot()), days = [];
   for (let d = PointTime.add(today, -2); d <= last; d = PointTime.add(d, 1))
     if (clock.hours(d).length) days.push(d);
   const short = (d) =>
@@ -1437,9 +1448,14 @@ $('table').onclick = async () => {
     );
 };
 $('week').onclick = () => openWeek();
-async function openWeek(force = false, choice) {
+function weekStart() {
+  // O intervalo em curso pode ter começado ontem em fusos como UTC+5:45.
+  const selected = clock.date(follow ? Date.now() : t);
   const lastStart = PointTime.add(clock.date(lastSlot()), -6);
-  const start = clock.date(t) < lastStart ? clock.date(t) : lastStart,
+  return selected < lastStart ? selected : lastStart;
+}
+async function openWeek(force = false, choice) {
+  const start = weekStart(),
     days = Array.from({ length: 7 }, (_, i) => clock.hours(PointTime.add(start, i)));
   const flat = days.flat();
   if (!flat.length) return;
@@ -1447,8 +1463,9 @@ async function openWeek(force = false, choice) {
   const controller = dialogController;
   // Ao virar o dia, a janela de Agora ainda inclui horas da véspera.
   const first = rolling ? min(flat[0], now() - 4*HOUR) : flat[0];
-  await request(max(first, Date.UTC(1940,0,1)), min(flat.at(-1) + HOUR, maxTime()), force, controller.signal);
+  await request(max(first, Date.UTC(1940,0,1)), min(flat.at(-1) + HOUR, maxTime()), force, controller.signal, start);
   if (controller.signal.aborted) return;
+  if (start !== weekStart()) return openWeek(false, choice);
   const issue = problem || flat.map(ts => rows.get(ts)?.issue).find(Boolean);
   const warning = issue ? '<div class="week-warning" role="status">' + escapeHTML(issue) +
     ' Alguns horários podem estar desatualizados ou sem dados.<button class="link" id="retry-week">Tentar de novo</button></div>' : '';
@@ -1637,31 +1654,36 @@ function updateVisible(view) {
     if ($('dialog').open && weatherView === view) $('dialog').scrollTop = top;
   });
 }
-let checkedHour = now(), connectionRestored = false;
+let checkedAt = Date.now(), connectionRestored = false;
 function tick() {
   if (document.hidden) return;
   const reconnected = connectionRestored;
   connectionRestored = false;
-  if (reconnected) layers?.retry();
+  if (reconnected) {
+    layers?.retry();
+    if (task) task.reconnected = true;
+  }
   const time = now(),
     changed = follow && t !== time;
   const view = $('dialog').open ? weatherView : null;
-  const crossed = checkedHour !== time && (view === 'week' ||
-    times.some(ts => ts >= checkedHour && ts < time));
-  checkedHour = time;
+  const checkedHour = PointTime.today(checkedAt);
+  const crossed = view === 'week'
+    ? checkedHour !== time || clock.date(checkedAt) !== clock.date(Date.now())
+    : checkedHour !== time && times.some(ts => ts >= checkedHour && ts < time);
+  checkedAt = Date.now();
   if (changed) t = time;
-  for (const [ts, row] of forecastMaps[0]) {
-    if ((row.fromCache && Date.now() - row.loaded >= PointCache.lifetime) ||
-        (ts >= PointTime.today(row.loaded) && ts < time)) forecastMaps[0].delete(ts);
-  }
-  // Uma previsão experimental vencida nunca aparece como passado observado.
-  for (const [ts, row] of forecastMaps[1]) {
-    if (ts < time && row.origin === 'WeatherNext 3') forecastMaps[1].delete(ts);
+  // A mesma validade vale na memória e no armazenamento do aparelho.
+  // Uma previsão vencida nunca passa a ser uma estimativa histórica.
+  for (const series of forecastMaps) {
+    for (const [ts, row] of series) {
+      if (row.loaded > checkedAt || checkedAt - row.loaded >= PointCache.lifetime ||
+          (ts >= PointTime.today(row.loaded) && ts < time)) series.delete(ts);
+    }
   }
   const row = rows.get(t);
   const lastAttempt = row?.failedAt ?? row?.loaded;
   const expired = !finite(lastAttempt) || Date.now() - lastAttempt >= 30 * 60000;
-  const retry = reconnected && (problem || row?.issue || (view && $('content').querySelector('.week-warning')));
+  const retry = reconnected && !row?.limited && (problem || row?.issue || (view && $('content').querySelector('.week-warning')));
   if (!task && (changed || crossed || expired || retry))
     updateVisible(view);
   else render();

@@ -15,7 +15,7 @@ const H = 3600000, midnight = Date.UTC(2027,0,1,3);
       timezoneId:'Asia/Tokyo', serviceWorkers:'block'});
     const errors = [], calls = [];
     p.on('pageerror', e => errors.push(e.message));
-    let failed = false, round = 1, delayed;
+    let failed = false, round = 1, delayed, interrupted;
     const wake = async minutes => {
       await p.clock.setFixedTime(new Date(midnight + minutes*60000));
       await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -31,6 +31,12 @@ const H = 3600000, midnight = Date.UTC(2027,0,1,3);
       const call = {model, start, end, lat, lon, round};
       calls.push(call);
       if (delayed && lat === -12.97) await delayed;
+      if (interrupted && model === 'best_match') {
+        const pending = interrupted;
+        interrupted = null;
+        await pending;
+        return route.fulfill({status:503});
+      }
       if (failed) return route.fulfill({status:503});
       const time = Array.from({length:1+(end-start)/H}, (_,i)=>(start+i*H)/1000);
       const hourly = {time}, hourly_units = {time:'unixtime'};
@@ -40,8 +46,8 @@ const H = 3600000, midnight = Date.UTC(2027,0,1,3);
         hourly[k] = time.map(() => v);
       };
       field('temperature_2m','°C',lat);
-      field('precipitation','mm',call.round + (wn ? 10 : 0));
-      field('precipitation_probability','%',call.round * 10);
+      field('precipitation','mm',call.round === 6 ? 0 : call.round === 7 ? .02 : call.round + (wn ? 10 : 0));
+      field('precipitation_probability','%',call.round === 6 ? 84 : call.round * 10);
       field('weather_code','wmo code',call.round === 3 ? 97 : 0);
       for (const v of [10,25,50,75,90]) field('precipitation_p'+v,'mm',1);
       return route.fulfill({json:{latitude:lat,longitude:lon,hourly,hourly_units,utc_offset_seconds:0}});
@@ -128,6 +134,45 @@ const H = 3600000, midnight = Date.UTC(2027,0,1,3);
     assert.match(await text('#source'), /Principal/);
     assert.match(await text('#metrics'), /-3,1 °C/);
     assert.match(await text('#at'), /Manaus/);
+    await click('#tabs [data-mode="rain"]');
+    // A resposta 503 chega DEPOIS da reconexão. O GFS respondeu a tempo.
+    const mark = calls.length;
+    round = 6;
+    interrupted = new Promise(resolve=>{release=resolve;});
+    const loading = p.waitForRequest(req => new URL(req.url()).searchParams.get('models')==='best_match');
+    await click('#refresh');
+    await loading;
+    await p.evaluate(()=>window.dispatchEvent(new Event('online')));
+    release();
+    await ready();
+    const models = calls.slice(mark).map(c=>c.model).sort();
+    assert.deepEqual(models,['best_match','best_match','gfs_seamless']);
+    assert.match(await text('#caption'), /Chuva provável/);
+    assert.match(await text('#metrics'), /84%.*0,0 mm/);
+    assert.match(await text('#explain'), /Ainda pode chover/);
+    round = 7;
+    await click('#week');
+    await p.waitForSelector('#week-volume');
+    await click('#close');
+    assert.match(await text('#metrics'), /Traço/);
+    const afterWeek = calls.length;
+    await p.reload();
+    await p.waitForSelector('#cache-status');
+    await ready();
+    assert.match(await text('#metrics'), /Traço/);
+    assert.equal(calls.length,afterWeek);
+    round = 8;
+    await click('#refresh');
+    await ready();
+    assert.match(await text('#metrics'), /8,0 mm/);
+    assert.ok(await p.isHidden('#cache-status'));
+    // Mesmo mantendo a página aberta por horas, uma queda de rede não
+    // deve apresentar dados vencidos da memória como previsão atual.
+    failed = true;
+    await wake(93+7*60);
+    await p.waitForSelector('#warning #retry');
+    assert.doesNotMatch(await text('#metrics'), /mm|70%|Traço/);
+    assert.match(await text('#error'),/indisponível/);
     assert.deepEqual(errors,[]);
     console.log('OK · virada do ano, tabela, alertas, semana, reconexão e troca rápida de local e fonte.');
   } finally { await browser.close(); }
